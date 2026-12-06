@@ -14,7 +14,9 @@
 //   player.progress     = mPctRaceComplete / 100 (whole race, 0..1; verified C11 scale 0..100)
 //   heading             = atan2(fwd.z, fwd.x) in radians (-pi..pi), the same plane and
 //                         convention as python/nfsrl/track.py's tangent heading
-//   steer               = PInput steering (-1..1; which sign is left is not yet recorded)
+//   steer               = PInput steering (-1..1). Run 1: positive steer increases probe's
+//                         heading_yup = atan2(fwd.x, fwd.z); since heading here is
+//                         pi/2 - heading_yup, positive steer DECREASES protocol heading
 //   rivals[i]           = AI racers (GRacerInfo order); speed = |linear velocity| (unsigned),
 //                         progress = pct/100. A rival whose chain is unreadable is skipped.
 //   position            = GRacerInfo mRanking. 0 (seen transiently after load, C9) or a value
