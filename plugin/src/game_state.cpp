@@ -70,9 +70,9 @@ GameState loading_state(StateTracker& tr, double t) {
 
 const char* derive_race_state(bool in_game, bool finished, uint8_t staging, uint8_t active) {
     if (!in_game) return "loading";
-    if (finished) return "finished";  // first: active stays 1 after the finish (run 2)
-    if (active) return staging ? "countdown" : "running";
-    return staging ? "countdown" : "loading";
+    if (staging) return "countdown";  // pre-race and every restart (run 3), whatever else is set
+    if (finished) return "finished";  // before running: active stays 1 after the finish (run 2)
+    return active ? "running" : "loading";
 }
 
 int derive_laps(float race_len, float first_lap_len, float lap_len) {
@@ -181,6 +181,7 @@ GameState read_game_state(const IMemory& m, StateTracker& tr) {
     if (!have_player || !std::isfinite(me.pct)) return loading_state(tr, t);
     s.race_state = derive_race_state(true, me.finished != 0, staging, active);
     if (s.race_state == "loading") return loading_state(tr, t);
+    if (s.race_state == "countdown") tr.last_rank = 0;  // new race (or restart): forget old rank
 
     s.player.progress = me.pct / 100.0;
     s.lap = me.laps > 0 ? me.laps : 0;
