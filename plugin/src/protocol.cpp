@@ -151,11 +151,17 @@ bool car_from_json(const Json& j, Car& c) {
 }
 
 // ---- encoding ---------------------------------------------------------------
+// Non-finite values are never emitted; encode_state returns "" instead
+// (the Python side raises ValueError for the same input).
 std::string num(double d) {
-    if (!std::isfinite(d)) d = 0;  // JSON has no NaN/Inf
     char buf[40];
     std::snprintf(buf, sizeof buf, "%.17g", d);
     return buf;
+}
+
+bool car_finite(const Car& c) {
+    return std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z) &&
+           std::isfinite(c.speed) && std::isfinite(c.progress);
 }
 
 std::string car_json(const Car& c) {
@@ -172,6 +178,11 @@ bool valid_race_state(const std::string& s) {
 }  // namespace
 
 std::string encode_state(const GameState& s) {
+    if (!std::isfinite(s.t) || !std::isfinite(s.heading) || !std::isfinite(s.steer) ||
+        !car_finite(s.player))
+        return std::string();
+    for (const Car& r : s.rivals)
+        if (!car_finite(r)) return std::string();
     std::string out = "{\"type\":\"state\",\"frame\":" + std::to_string(s.frame) +
                       ",\"t\":" + num(s.t) + ",\"player\":" + car_json(s.player) +
                       ",\"heading\":" + num(s.heading) + ",\"steer\":" + num(s.steer) +
