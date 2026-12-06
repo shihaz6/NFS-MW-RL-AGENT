@@ -188,3 +188,24 @@ def test_connect_refused_raises_ConnectionLost():
     s.close()
     with pytest.raises(ConnectionLost):
         GameClient(port=port, timeout=0.5)
+
+
+def test_drain_discards_buffered_and_pending_frames(servers):
+    import time
+    go = threading.Event()
+
+    def script(srv, conn):
+        conn.sendall((encode_state(make_state(1)) + encode_state(make_state(2))).encode())
+        go.wait(5)
+        conn.sendall(encode_state(make_state(3)).encode())
+        srv.done_wait = srv.done.wait  # keep conn open until client done
+        time.sleep(0.5)
+
+    srv = servers(script)
+    c = GameClient(port=srv.port, timeout=2.0)
+    assert c.recv_state().frame == 1  # frame 2 now sits in the client buffer
+    time.sleep(0.2)
+    c.drain()
+    go.set()
+    assert c.recv_state().frame == 3  # frame 2 was discarded
+    c.close()
