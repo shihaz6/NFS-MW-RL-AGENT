@@ -2,7 +2,7 @@
 //
 // Addresses and pointer chains are exactly those of python/tools/probe.py
 // (docs/recon/addresses.md), with the live findings of
-// docs/recon/verification-run1.md and verification-run2.md applied. Every read is guarded; any null or
+// docs/recon/verification-run1/2/3.md applied. Every read is guarded; any null or
 // invalid link on the player path (vehicle, physics state, GRaceStatus, the
 // player's human GRacerInfo entry) yields race_state "loading" with zeroed
 // values (never a crash, never invented values).
@@ -85,13 +85,22 @@ struct StateTracker {
     double last_collision_t = -1e30;
 };
 
-// loading   : not in game (flow != 6, null pointers) or staging 0 & activelyRacing 0
-// countdown : staging 1 & activelyRacing 1 (verified, sim time frozen); staging 1 & active 0
-//             (older recon hypothesis, never observed live) is also treated as countdown
-// running   : staging 0 & activelyRacing 1 (verified)
-// finished  : player's GRacerInfo finished flag (verified run 2, C15). Checked FIRST: after
-//             the finish activelyRacing stays 1 and staging stays 0, so without the
+// Checked in this order:
+// loading   : not in game (flow != 6, null/invalid pointers)
+// countdown : staging 1 (verified: pre-race countdown is staging 1 & activelyRacing 1 with sim
+//             time frozen; a race restart also shows staging 1, run 3). Staging 1 wins over
+//             the finished flag, so a restart always reads as a new, non-running race even if
+//             the flag were left over (its reset on restart is not yet observed). Staging 1 &
+//             active 0 (older recon hypothesis, never seen live) is countdown as well.
+// finished  : player's GRacerInfo finished flag (verified run 2, C15). Checked before running:
+//             after the finish activelyRacing stays 1 and staging stays 0, so without the
 //             priority a finished race would read as running. Sim time freezes ~0.05 s later.
+//             GRaceStatus hasBeenWon is never used (not reset on restart, run 3); a win is
+//             finished + position 1.
+// running   : staging 0 & activelyRacing 1 (verified)
+// loading   : staging 0 & activelyRacing 0 (verified: seen while loading)
+// Note: sim time (t) and frame are NOT reset by a restart (run 3); detect a new episode by the
+// countdown state, not by t or frame going backwards.
 const char* derive_race_state(bool in_game, bool finished, uint8_t staging, uint8_t active);
 // Number of laps from the race lengths; 0 if they do not give a sane value.
 int derive_laps(float race_len, float first_lap_len, float lap_len);
