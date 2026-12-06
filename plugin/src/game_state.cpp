@@ -62,7 +62,6 @@ GameState loading_state(StateTracker& tr, double t) {
     s.t = t;
     s.position = tr.last_rank = 0;
     tr.have_prev = false;
-    tr.last_collision_t = -1e30;
     return s;
 }
 
@@ -81,6 +80,15 @@ int derive_laps(float race_len, float first_lap_len, float lap_len) {
     if (race_len <= 0.0f || lap_len <= 1e-3f) return 0;
     long n = 1 + std::lround((double)(race_len - first_lap_len) / (double)lap_len);
     return (n >= 1 && n <= 99) ? (int)n : 0;
+}
+
+bool collision_proxy(const MotionSample& prev, const MotionSample& cur, double brake) {
+    double dt = cur.t - prev.t;
+    if (!(dt > 0.0)) return false;
+    double dx = cur.x - prev.x, dy = cur.y - prev.y, dz = cur.z - prev.z;
+    if (dx * dx + dy * dy + dz * dz > COLLISION_MAX_JUMP_M * COLLISION_MAX_JUMP_M) return false;
+    if (!(brake < COLLISION_MAX_BRAKE)) return false;
+    return (prev.speed - cur.speed) / dt > COLLISION_DECEL_MS2;
 }
 
 double heading_from_forward(float fwd_x, float fwd_z) {
@@ -117,11 +125,9 @@ GameState read_game_state(const IMemory& m, StateTracker& tr) {
     uint8_t vb[0xA0];
     if (!m.read(vol, vb, sizeof vb)) return loading_state(tr, t);
     float pos[3], vel[3], fwd[3];
-    uint32_t status;
     std::memcpy(pos, vb + VOL_POS, sizeof pos);
     std::memcpy(vel, vb + VOL_VEL, sizeof vel);
     std::memcpy(fwd, vb + VOL_FWD, sizeof fwd);
-    std::memcpy(&status, vb + VOL_STATUS, 4);
     if (!finite3(pos) || !finite3(vel) || !finite3(fwd) || !std::isfinite(speed))
         return loading_state(tr, t);
 
@@ -141,8 +147,9 @@ GameState read_game_state(const IMemory& m, StateTracker& tr) {
     s.player.z = pos[1];
     s.player.speed = speed;
     s.heading = heading_from_forward(fwd[0], fwd[2]);
-    float steer = 0.0f;
+    float steer = 0.0f, brake = 0.0f;
     if (valid_ptr(inp) && rd(m, inp + INP_STEER, steer) && std::isfinite(steer)) s.steer = steer;
+    if (!valid_ptr(inp) || !rd(m, inp + INP_BRAKE, brake) || !std::isfinite(brake)) brake = 0.0f;
     uint32_t aivt = 0;
     uint8_t ww = 0;
     s.wrong_way = valid_ptr(ai) && rd(m, ai, aivt) && aivt == VT_AIHUMAN_IVEHICLEAI &&
@@ -201,22 +208,19 @@ GameState read_game_state(const IMemory& m, StateTracker& tr) {
     }
     s.laps = laps > 0 ? laps : 1;
 
-    // ---- collision (UNVERIFIED best effort, see header)
+    // ---- collision: UNCALIBRATED deceleration proxy, running frames only
     if (s.race_state == "running") {
-        double abs_speed = std::sqrt((double)vel[0] * vel[0] + (double)vel[1] * vel[1] + (double)vel[2] * vel[2]);
-        if (status & VOL_STATUS_COLLISION_MASK) tr.last_collision_t = t;
-        if (tr.have_prev) {
-            double dt = t - tr.prev_t;
-            if (dt > 0.0 && dt <= 0.5 && (tr.prev_abs_speed - abs_speed) / dt > COLLISION_DECEL_MS2)
-                tr.last_collision_t = t;
-        }
+        MotionSample cur;
+        cur.t = t;
+        cur.speed = std::sqrt((double)vel[0] * vel[0] + (double)vel[1] * vel[1] + (double)vel[2] * vel[2]);
+        cur.x = s.player.x;
+        cur.y = s.player.y;
+        cur.z = s.player.z;
+        s.collided = tr.have_prev && collision_proxy(tr.prev, cur, brake);
+        tr.prev = cur;
         tr.have_prev = true;
-        tr.prev_t = t;
-        tr.prev_abs_speed = abs_speed;
-        s.collided = t >= tr.last_collision_t && t - tr.last_collision_t <= COLLISION_HOLD_S;
     } else {
         tr.have_prev = false;
-        tr.last_collision_t = -1e30;
     }
     return s;
 }
