@@ -6,3 +6,4 @@ runs/
 *.pt
 *.zip
 .superpowers/
+*.egg-info/
