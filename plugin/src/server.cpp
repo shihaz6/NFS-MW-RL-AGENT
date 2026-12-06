@@ -69,9 +69,16 @@ void TcpServer::stop() {
     ResetEvent(ev_listening_);
 }
 
-void TcpServer::publish(const std::string& line) {
-    frames_.try_put(line);
+uint64_t TcpServer::publish(const std::string& line) {
+    uint64_t seq = frames_.try_put(line);
     if (ev_frame_) SetEvent(ev_frame_);
+    return seq;
+}
+
+uint64_t TcpServer::publish_state(const GameState& s, bool* encode_failed) {
+    uint64_t seq = nfsrl::publish_state(s, latch_, frames_, encode_failed);
+    if (seq && ev_frame_) SetEvent(ev_frame_);
+    return seq;
 }
 
 bool TcpServer::poll_command(Command& out) { return commands_.try_pop(out); }
@@ -87,6 +94,7 @@ TcpServer::Stats TcpServer::stats() const {
     s.sent = sent_;
     s.clients = clients_;
     s.bad_commands = bad_commands_;
+    s.bytes_sent = (long long)InterlockedCompareExchange64(const_cast<volatile LONG64*>(&bytes_sent_), 0, 0);
     s.client_connected = connected_ != 0;
     return s;
 }
@@ -186,7 +194,13 @@ void TcpServer::run() {
             }
         }
 
-        if (cs == INVALID_SOCKET) continue;
+        if (cs == INVALID_SOCKET) {
+            // No client: consume (discard) frames so the collision latch is
+            // released instead of carrying an old event to the next client.
+            std::string discard;
+            frames_.take_if_newer(seen, discard);
+            continue;
+        }
         bool closed = false;
         const char* why = "closed by peer";
         if (WSAEnumNetworkEvents(cs, ev_cs, &ne) == 0) {
@@ -221,6 +235,7 @@ void TcpServer::run() {
             int k = send(cs, out.data() + off, (int)(out.size() - off), 0);
             if (k > 0) {
                 off += (size_t)k;
+                InterlockedExchangeAdd64(&bytes_sent_, k);
                 if (off >= out.size()) {
                     InterlockedIncrement(&sent_);
                     ++session_sent;
