@@ -19,7 +19,8 @@
 //                         progress = pct/100. A rival whose chain is unreadable is skipped.
 //   position            = GRacerInfo mRanking. 0 (seen transiently after load, C9) or a value
 //                         above the racer count is invalid: the last valid rank of this race
-//                         is reported, or 0 if none has been seen yet.
+//                         is reported, or 0 if none has been seen yet (forgotten on loading
+//                         and during countdown, so a restart starts fresh).
 //   num_racers          = GRaceStatus racer count
 //   lap                 = laps completed (GRacerInfo +0x28; 0 at the start, +1 at each line
 //                         crossing, 2 at the finish of a 2-lap race; verified run 2, C10)
