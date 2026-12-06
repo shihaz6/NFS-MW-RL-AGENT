@@ -27,9 +27,10 @@
 //   laps                = 1 + round((raceLen - firstLapLen) / lapLen) (verified to give 2 for a
 //                         2-lap circuit), else u8 [[PARMS+4]+0x28] if that index exists, else 1
 //   wrong_way           = AIVehicleHuman wrong-way byte (verified to track reversing, C13)
-//   collided            = UNVERIFIED best effort: Volatile status bits 2|3 (C14 inconclusive)
-//                         OR a deceleration above COLLISION_DECEL_MS2, held COLLISION_HOLD_S of
-//                         sim time; only while running
+//   collided            = UNCALIBRATED proxy, see collision_proxy(): true for one frame when the
+//                         car decelerates harder than COLLISION_DECEL_MS2 with brake < 0.5 while
+//                         running. The Volatile status-bit candidate FAILED live (run 3: 0 at
+//                         every confirmed impact) and is not used.
 //   race_state          = see derive_race_state()
 #pragma once
 #include <cstdint>
@@ -39,6 +40,11 @@
 #include "protocol.h"
 
 namespace nfsrl {
+
+// ---- collision proxy tuning (UNCALIBRATED; see collision_proxy) ----
+constexpr double COLLISION_DECEL_MS2 = 25.0;   // ~2.5 g; live impacts: 52.9 -> 25.6 m/s in 1 s
+constexpr double COLLISION_MAX_BRAKE = 0.5;    // brake >= this: a drop is attributed to braking
+constexpr double COLLISION_MAX_JUMP_M = 50.0;  // larger position jump = teleport (restart), ignore
 
 namespace addr {
 constexpr uint32_t GAMEFLOW_STATE = 0x925E90;  // i32, 6 = racing / in game
@@ -58,9 +64,8 @@ constexpr uint32_t PV_INPUT = 0x3C, PV_AI = 0x54, PV_SPEED = 0x70, PV_STAGING = 
 constexpr int32_t PV_TO_SIMABLE = -0x80;
 constexpr uint32_t SIMABLE_RIGIDBODY = 0x4C, RB_DATA = 0x30;
 // RigidBody::Volatile
-constexpr uint32_t VOL_POS = 0x10, VOL_VEL = 0x20, VOL_STATUS = 0x4C, VOL_FWD = 0x90;
-constexpr uint32_t VOL_STATUS_COLLISION_MASK = (1u << 2) | (1u << 3);  // world | object
-constexpr uint32_t INP_STEER = 0x0C;
+constexpr uint32_t VOL_POS = 0x10, VOL_VEL = 0x20, VOL_FWD = 0x90;
+constexpr uint32_t INP_STEER = 0x0C, INP_BRAKE = 0x20;
 constexpr uint32_t AI_WRONGWAY = 0x79C;
 
 // GRaceStatus (PC layout)
@@ -74,16 +79,27 @@ constexpr uint32_t RI_FINISHED = 0x21, RI_LAPS = 0x28;
 constexpr int MAX_RACERS = 16;
 }  // namespace addr
 
-constexpr double COLLISION_DECEL_MS2 = 25.0;  // ~2.5 g: harder than any braking
-constexpr double COLLISION_HOLD_S = 0.1;      // so a slower client still sees it
+// One frame of player motion for the collision proxy (protocol coordinates).
+struct MotionSample {
+    double t = 0;      // sim time, s
+    double speed = 0;  // |linear velocity|, m/s
+    double x = 0, y = 0, z = 0;
+};
+
+// UNCALIBRATED collision proxy (controller ruling after run 3). True when
+//   dt = cur.t - prev.t > 0                       (not paused / frozen sim time)
+//   and |cur.pos - prev.pos| <= COLLISION_MAX_JUMP_M  (not a restart teleport)
+//   and brake < COLLISION_MAX_BRAKE                (not ordinary braking)
+//   and (prev.speed - cur.speed) / dt > COLLISION_DECEL_MS2.
+// The caller only evaluates it while the race is running.
+bool collision_proxy(const MotionSample& prev, const MotionSample& cur, double brake);
 
 // Per-race memory carried between frames (game thread only).
 struct StateTracker {
     long long frame = 0;  // frames read since plugin load
     int last_rank = 0;
-    bool have_prev = false;
-    double prev_t = 0, prev_abs_speed = 0;
-    double last_collision_t = -1e30;
+    bool have_prev = false;  // prev is a running frame of the current race
+    MotionSample prev;
 };
 
 // Checked in this order:
