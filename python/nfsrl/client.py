@@ -53,6 +53,32 @@ class GameClient:
         except ValueError as e:  # includes UnicodeDecodeError
             raise ConnectionLost(f"unparseable state line: {e}") from e
 
+    def drain(self) -> None:
+        """Discard buffered and already-received frames (non-blocking).
+
+        Call before sending a reset so pre-reset frames are never read as the
+        post-reset state.
+        """
+        sock = self._require()
+        self._buf = b""
+        try:
+            sock.setblocking(False)
+            while True:
+                try:
+                    chunk = sock.recv(65536)
+                except (BlockingIOError, InterruptedError):
+                    break
+                if not chunk:  # EOF; surfaces on the next recv_state
+                    break
+        except OSError as e:
+            raise ConnectionLost(f"drain failed: {e!r}") from e
+        finally:
+            try:
+                sock.settimeout(self._timeout)
+            except OSError:
+                pass
+        self._buf = b""
+
     def send_action(self, steer: float, throttle: float, brake: float) -> None:
         self._send(encode_action(steer, throttle, brake))
 
