@@ -281,33 +281,68 @@ void test_missing_input_and_rivals() {
     CHECK(!encode_state(s).empty());
 }
 
-void test_collision() {
+void test_collision_proxy_pure() {
+    MotionSample prev{10.0, 30.0, 0, 0, 0};
+    // sudden drop, no brake: 30 -> 20 m/s in 0.1 s = 100 m/s^2
+    CHECK(collision_proxy(prev, {10.1, 20.0, 2.5, 0, 0}, 0.0));
+    // normal braking: 30 -> 28 m/s in 0.1 s = 20 m/s^2 (below 25)
+    CHECK(!collision_proxy(prev, {10.1, 28.0, 2.9, 0, 0}, 1.0));
+    // hard drop but brake pressed: attributed to braking
+    CHECK(!collision_proxy(prev, {10.1, 20.0, 2.5, 0, 0}, 0.5));
+    // paused / frozen sim time: dt == 0
+    CHECK(!collision_proxy(prev, {10.0, 0.0, 0, 0, 0}, 0.0));
+    // time going backwards
+    CHECK(!collision_proxy(prev, {9.9, 0.0, 0, 0, 0}, 0.0));
+    // restart teleport: speed to 0 and the car jumps > 50 m
+    CHECK(!collision_proxy(prev, {10.1, 0.0, 400.0, 0, 300.0}, 0.0));
+    // speeding up is never a collision
+    CHECK(!collision_proxy(prev, {10.1, 35.0, 3.0, 0, 0}, 0.0));
+}
+
+void test_collision_in_reader() {
     World w;
-    build(w, 0, 0, 1);
+    build(w, 0, 0, 1);  // running, |vel| = 30 m/s, t = 12.5
     StateTracker tr;
-    CHECK(!read_game_state(w.m, tr).collided);
-    // status bit 2 (CollisionWorld)
-    w.m.u32(VOL + 0x4C, 1u << 2);
+    CHECK(!read_game_state(w.m, tr).collided);  // first frame: no previous sample
+    // the Volatile status bits are NOT used (candidate failed live, run 3)
+    w.m.u32(VOL + 0x4C, 0xFFFFFFFF);
     w.m.f32(0x9885D8, 12.52f);
-    CHECK(read_game_state(w.m, tr).collided);
-    w.m.u32(VOL + 0x4C, 0);
-    w.m.f32(0x9885D8, 12.80f);  // past the hold window
     CHECK(!read_game_state(w.m, tr).collided);
-    // gentle braking: 30 -> 29.5 m/s over 0.1 s = 5 m/s^2
+    // gentle braking: 30 -> 29.5 m/s over 0.1 s
     w.m.vec3(VOL + 0x20, 29.5f, 0, 0);
-    w.m.f32(0x9885D8, 12.90f);
+    w.m.f32(0x9885D8, 12.62f);
     CHECK(!read_game_state(w.m, tr).collided);
-    // impact: 29.5 -> 19.5 m/s over 0.1 s = 100 m/s^2
+    // impact: 29.5 -> 19.5 m/s over 0.1 s, no brake
     w.m.vec3(VOL + 0x20, 19.5f, 0, 0);
-    w.m.f32(0x9885D8, 13.00f);
+    w.m.f32(0x9885D8, 12.72f);
     CHECK(read_game_state(w.m, tr).collided);
-    w.m.f32(0x9885D8, 13.05f);  // held for COLLISION_HOLD_S
-    CHECK(read_game_state(w.m, tr).collided);
-    w.m.f32(0x9885D8, 13.30f);
+    // next frame, no further drop: flag is per frame
+    w.m.f32(0x9885D8, 12.74f);
     CHECK(!read_game_state(w.m, tr).collided);
-    // never collided outside running, even with the status bit set
-    w.m.u32(VOL + 0x4C, 1u << 3);
+    // same drop with the brake fully pressed: not a collision
+    w.m.f32(INP + 0x20, 1.0f);
+    w.m.vec3(VOL + 0x20, 9.5f, 0, 0);
+    w.m.f32(0x9885D8, 12.84f);
+    CHECK(!read_game_state(w.m, tr).collided);
+    w.m.f32(INP + 0x20, 0.0f);
+    // paused: sim time frozen while speed reads change
+    w.m.vec3(VOL + 0x20, 0.0f, 0, 0);
+    CHECK(!read_game_state(w.m, tr).collided);
+    // restart teleport while running would not count either
+    w.m.vec3(VOL + 0x20, 20.0f, 0, 0);
+    w.m.f32(0x9885D8, 12.90f);
+    read_game_state(w.m, tr);
+    w.m.vec3(VOL + 0x10, 600.0f, 20.0f, 400.0f);
+    w.m.vec3(VOL + 0x20, 0.0f, 0, 0);
+    w.m.f32(0x9885D8, 12.92f);
+    CHECK(!read_game_state(w.m, tr).collided);
+    // never outside running
+    w.m.vec3(VOL + 0x20, 30.0f, 0, 0);
+    w.m.f32(0x9885D8, 13.0f);
+    read_game_state(w.m, tr);
     w.m.u8(V + 0xB1, 1);  // countdown
+    w.m.vec3(VOL + 0x20, 0.0f, 0, 0);
+    w.m.f32(0x9885D8, 13.1f);
     CHECK(!read_game_state(w.m, tr).collided);
 }
 
@@ -324,6 +359,7 @@ int main() {
     test_heading();
     test_wrong_way();
     test_missing_input_and_rivals();
-    test_collision();
+    test_collision_proxy_pure();
+    test_collision_in_reader();
     return test_summary("game_state_test");
 }
