@@ -86,6 +86,8 @@ void build(World& w, int rivals, uint8_t staging, uint8_t active) {
     }
 }
 
+constexpr double kPi = 3.14159265358979323846;
+
 bool near(double a, double b, double eps = 1e-5) { return std::fabs(a - b) <= eps; }
 
 void test_running_full_mapping() {
@@ -100,7 +102,7 @@ void test_running_full_mapping() {
     CHECK(near(s.player.x, 100.0) && near(s.player.y, -50.0) && near(s.player.z, 20.0));
     CHECK(near(s.player.speed, 30.0));
     CHECK(near(s.player.progress, 0.25));
-    CHECK(near(s.heading, M_PI / 2));  // forward +z = +protocol y => atan2(1, 0)
+    CHECK(near(s.heading, kPi / 2));  // forward +z = +protocol y => atan2(1, 0)
     CHECK(near(s.steer, -0.5));
     CHECK(!s.wrong_way && !s.collided);
     CHECK(s.rivals.size() == 2);
@@ -139,7 +141,13 @@ void test_guards_return_loading() {
     { World w; build(w, 2, 0, 1); w.m.unmap(VOL); expect_loading(w, "unmapped Volatile"); }
     { World w; build(w, 2, 0, 1); w.m.unmap(V); expect_loading(w, "unmapped vehicle"); }
     { World w; build(w, 2, 0, 1); w.m.u32(SP, 0); expect_loading(w, "null VOL"); }
-    { World w; build(w, 2, 0, 1); w.m.unmap(RS); expect_loading(w, "unmapped GRaceStatus"); }
+    {
+        World w; build(w, 2, 0, 1);
+        for (uint32_t a = RS; a < RS + 0x5000; a += 0x1000) w.m.unmap(a);
+        expect_loading(w, "unmapped GRaceStatus");
+    }
+    { World w; build(w, 2, 0, 1); w.m.unmap(RS); expect_loading(w, "racer table unreadable"); }
+    { World w; build(w, 2, 0, 1); w.m.u32(ri(0) + 0x04, 0x30000000); expect_loading(w, "no human racer"); }
     { World w; build(w, 2, 0, 1); w.m.i32(RS + 0x1958, 0); expect_loading(w, "racer count 0"); }
     { World w; build(w, 2, 0, 1); w.m.i32(RS + 0x1958, 999); expect_loading(w, "racer count garbage"); }
     {
@@ -223,8 +231,8 @@ void test_laps() {
 
 void test_heading() {
     CHECK(near(heading_from_forward(1.0f, 0.0f), 0.0));
-    CHECK(near(heading_from_forward(0.0f, -1.0f), -M_PI / 2));
-    CHECK(near(heading_from_forward(-1.0f, 0.0f), M_PI));
+    CHECK(near(heading_from_forward(0.0f, -1.0f), -kPi / 2));
+    CHECK(near(heading_from_forward(-1.0f, 0.0f), kPi));
     CHECK(near(heading_from_forward(0.0f, 0.0f), 0.0));
 }
 
