@@ -11,6 +11,11 @@ namespace nfsrl {
 
 namespace {
 
+// Kernel send buffer of the accepted client socket. Small on purpose: about
+// 8-16 state lines (400-900 bytes each), so the plugin-side backlog of old
+// frames stays bounded and a slow client gets fresh frames. (The client's own
+// receive buffer is outside the plugin's control.)
+constexpr int CLIENT_SNDBUF_BYTES = 8 * 1024;
 constexpr size_t MAX_COMMAND_LINE = 64 * 1024;
 
 SOCKET open_listener(const std::string& ip, uint16_t port, int& err) {
@@ -187,6 +192,8 @@ void TcpServer::run() {
                 WSAEventSelect(cs, ev_cs, FD_READ | FD_WRITE | FD_CLOSE);  // also makes it non-blocking
                 BOOL nodelay = TRUE;
                 setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, (const char*)&nodelay, sizeof nodelay);
+                int sndbuf = CLIENT_SNDBUF_BYTES;
+                setsockopt(cs, SOL_SOCKET, SO_SNDBUF, (const char*)&sndbuf, sizeof sndbuf);
                 session_sent = 0;
                 InterlockedIncrement(&clients_);
                 InterlockedExchange(&connected_, 1);
