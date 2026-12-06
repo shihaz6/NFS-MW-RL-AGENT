@@ -107,9 +107,7 @@ void test_collision_latch_cleared_outside_running() {
 
 void test_publish_returns_seq_and_taken_seq() {
     LatestMailbox mb;
-    uint64_t a = mb.try_put("a
-"), b = mb.try_put("b
-");
+    uint64_t a = mb.try_put("a\n"), b = mb.try_put("b\n");
     CHECK(a != 0 && b == a + 1);
     CHECK(mb.taken_seq() == 0);
     uint64_t seen = 0;
@@ -326,8 +324,7 @@ void test_slow_client_backlog_bounded() {
     }
     Sleep(200);
     long long b2 = srv.stats().bytes_sent;
-    std::printf("  never-reading client: %lld bytes accepted by send (then %lld), line %u bytes
-", b1, b2,
+    std::printf("  never-reading client: %lld bytes accepted by send (then %lld), line %u bytes\n", b1, b2,
                 (unsigned)state_line(0).size());
     CHECK(b2 > 0);
     CHECK(b2 <= 24 * 1024);
