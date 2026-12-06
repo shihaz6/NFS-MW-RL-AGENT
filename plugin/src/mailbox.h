@@ -6,6 +6,10 @@
 // The consumer only ever takes the newest frame, so a slow client gets fresh
 // state with old frames dropped instead of a growing backlog.
 //
+// CollisionLatch + publish_state(): a one-frame `collided` event would be lost
+// whenever the consumer skips that frame, so it is latched (sent as true on
+// every published frame) until the consumer has taken a frame that carried it.
+//
 // CommandQueue: bounded FIFO from the server thread to the game thread. The
 // game thread pops with a try-lock (never waits); when full the oldest command
 // is dropped.
@@ -27,17 +31,18 @@ public:
     LatestMailbox(const LatestMailbox&) = delete;
     LatestMailbox& operator=(const LatestMailbox&) = delete;
 
-    // Producer. Returns false if the frame was dropped (consumer busy).
-    bool try_put(std::string line) {
+    // Producer. Returns the sequence number the frame was stored under
+    // (1, 2, ...), or 0 if it was dropped (consumer busy).
+    uint64_t try_put(std::string line) {
         if (!TryAcquireSRWLockExclusive(&lock_)) {
             InterlockedIncrement(&dropped_busy_);
-            return false;
+            return 0;
         }
         slot_.swap(line);
-        ++seq_;
+        uint64_t seq = ++seq_;
         ReleaseSRWLockExclusive(&lock_);
         InterlockedIncrement(&published_);
-        return true;  // the previous slot content is freed here, outside the lock
+        return seq;  // the previous slot content is freed here, outside the lock
     }
 
     // Consumer. If a frame newer than `seen` exists, moves it into `out`.
@@ -48,11 +53,16 @@ public:
             out.swap(slot_);
             slot_.clear();
             seen = seq_;
+            InterlockedExchange64(&taken_seq_, (LONG64)seq_);
         }
         ReleaseSRWLockExclusive(&lock_);
         return fresh;
     }
 
+    // Sequence number of the newest frame the consumer has taken (0 = none).
+    uint64_t taken_seq() const {
+        return (uint64_t)InterlockedCompareExchange64(const_cast<volatile LONG64*>(&taken_seq_), 0, 0);
+    }
     long published() const { return published_; }
     long dropped_busy() const { return dropped_busy_; }
 
@@ -60,9 +70,54 @@ private:
     SRWLOCK lock_;
     std::string slot_;
     uint64_t seq_ = 0;
+    volatile LONG64 taken_seq_ = 0;
     volatile long published_ = 0;
     volatile long dropped_busy_ = 0;
 };
+
+// Game thread only.
+class CollisionLatch {
+public:
+    // Returns the `collided` value to send this frame. `taken_seq` is the
+    // mailbox's taken_seq(). Outside running the latch is cleared (a restart
+    // or finish must not carry an old collision into the next race).
+    bool apply(bool collided_now, uint64_t taken_seq, bool running) {
+        if (!running) {
+            latched_ = false;
+            first_seq_ = 0;
+            return false;
+        }
+        if (latched_ && first_seq_ != 0 && taken_seq >= first_seq_) {
+            latched_ = false;  // a frame carrying it was handed to the consumer
+            first_seq_ = 0;
+        }
+        if (collided_now) latched_ = true;
+        return latched_;
+    }
+    // After the put: remembers the first stored frame that carried the latch.
+    void published(uint64_t seq) {
+        if (latched_ && first_seq_ == 0 && seq != 0) first_seq_ = seq;
+    }
+
+private:
+    bool latched_ = false;
+    uint64_t first_seq_ = 0;
+};
+
+// The game thread's per-frame publish step (used by TcpServer and tests):
+// latch `collided`, encode, put. Returns the stored sequence number, or 0 if
+// nothing was stored (consumer busy, or encode_state failed on a non-finite
+// value; then *encode_failed is set).
+inline uint64_t publish_state(GameState s, CollisionLatch& latch, LatestMailbox& mb,
+                              bool* encode_failed = nullptr) {
+    s.collided = latch.apply(s.collided, mb.taken_seq(), s.race_state == "running");
+    std::string line = encode_state(s);
+    if (encode_failed) *encode_failed = line.empty();
+    if (line.empty()) return 0;
+    uint64_t seq = mb.try_put(std::move(line));
+    latch.published(seq);
+    return seq;
+}
 
 class CommandQueue {
 public:
