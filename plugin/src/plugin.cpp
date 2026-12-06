@@ -35,13 +35,14 @@ void on_frame() {
                  s.t, s.num_racers, s.laps);
         g_last_state = s.race_state;
     }
-    std::string line = encode_state(s);
-    if (line.empty()) {  // non-finite value slipped through: skip the frame, never send fakes
+    // `collided` is latched until a frame carrying it has been taken by the
+    // server thread, so a slower client cannot miss it (publish_state).
+    bool encode_failed = false;
+    g_server->publish_state(s, &encode_failed);
+    if (encode_failed) {  // non-finite value slipped through: frame skipped, never send fakes
         if (++g_encode_failures <= 5 || g_encode_failures % 1000 == 0)
             log_line("encode_state failed (non-finite field), frame %lld skipped (%ld so far)", s.frame,
                      g_encode_failures);
-    } else {
-        g_server->publish(line);
     }
     Command c;
     while (g_server->poll_command(c)) {
