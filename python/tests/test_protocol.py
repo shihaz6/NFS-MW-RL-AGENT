@@ -68,3 +68,54 @@ def test_parse_rejects_garbage():
 def test_zero_rivals():
     s = parse_state(encode_state(make_state([])))
     assert s.rivals == []
+
+
+def _good_dict():
+    return json.loads(encode_state(make_state([Car(1.0, 2.0, 3.0, 4.0, 0.5)])))
+
+
+@pytest.mark.parametrize("tok", ["NaN", "Infinity", "-Infinity"])
+def test_parse_rejects_non_finite(tok):
+    line = encode_state(make_state([])).replace('"t": 1.5', '"t": ' + tok)
+    assert tok in line
+    with pytest.raises(ValueError):
+        parse_state(line)
+    line = encode_state(make_state([])).replace('"frame": 42', '"frame": ' + tok)
+    with pytest.raises(ValueError):
+        parse_state(line)
+
+
+def test_parse_rejects_non_finite_in_rival():
+    line = encode_state(make_state([Car(1.0, 2.0, 3.0, 4.0, 0.5)]))
+    line = line.replace('"speed": 4.0', '"speed": NaN')
+    with pytest.raises(ValueError):
+        parse_state(line)
+
+
+@pytest.mark.parametrize("bad", ["false", 5, 1, None])
+@pytest.mark.parametrize("key", ["collided", "wrong_way"])
+def test_parse_rejects_non_bool(key, bad):
+    d = _good_dict()
+    d[key] = bad
+    with pytest.raises(ValueError):
+        parse_state(json.dumps(d))
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_encode_action_rejects_non_finite(bad):
+    for args in [(bad, 0.5, 0.5), (0.0, bad, 0.5), (0.0, 0.5, bad)]:
+        with pytest.raises(ValueError):
+            encode_action(*args)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_encode_non_finite_raises(bad):
+    with pytest.raises(ValueError):
+        encode_timescale(bad)
+    s = make_state([])
+    s.t = bad
+    with pytest.raises(ValueError):
+        encode_state(s)
+    s = make_state([Car(bad, 0.0, 0.0, 0.0, 0.0)])
+    with pytest.raises(ValueError):
+        encode_state(s)
