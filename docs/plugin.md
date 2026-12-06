@@ -38,7 +38,7 @@ The server thread sends whole lines only. A slow client gets the newest frame, a
 | `player.speed` | PVehicle `mSpeed`, m/s, signed | verified (C3) |
 | `player.progress` | `mPctRaceComplete / 100` (0..1, whole race) | verified scale 0..100 (C11) |
 | `heading` | `atan2(fwd.z, fwd.x)`, **radians** | same plane and convention as `track.py` tangents |
-| `steer` | PInput steering −1..1 | verified range; which sign is left is unknown |
+| `steer` | PInput steering −1..1 | verified range; positive steer increases probe `heading_yup` (run 1), so it **decreases** protocol `heading` (= π/2 − heading_yup) |
 | `rivals[]` | non-human GRacerInfo → simable table → Volatile; speed = \|velocity\|, progress = pct/100 | verified plausible (C12); unreadable rivals skipped |
 | `position` | `mRanking`. 0 or more than the racer count is invalid: report the last valid rank of this race, or 0 if none yet. Forgotten on loading and countdown | verified (C9); 0 is transient |
 | `num_racers` | GRaceStatus racer count | verified (C8) |
