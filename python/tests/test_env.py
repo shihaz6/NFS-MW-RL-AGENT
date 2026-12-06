@@ -39,6 +39,9 @@ class FakeClient:
         self.actions = []
         self.resets = 0
 
+    def drain(self):
+        pass
+
     def recv_state(self):
         if self.states:
             s = self.states.pop(0)
@@ -146,3 +149,30 @@ def test_env_step_connection_lost(track):
     env.reset()
     with pytest.raises(NfsEnvError, match="connection"):
         env.step(A)
+
+
+class StaleClient(FakeClient):
+    """Frames buffered before the reset command are discarded by drain()."""
+
+    def __init__(self, stale, fresh):
+        super().__init__(fresh)
+        self.stale = list(stale)
+
+    def drain(self):
+        self.stale.clear()
+
+    def recv_state(self):
+        if self.stale:
+            return self.stale.pop(0)
+        return super().recv_state()
+
+
+def test_env_reset_ignores_stale_buffered_frames(track):
+    far = track.length / 2  # half a lap away from the post-reset start
+    stale = [st(track, far, frame=7, position=2), st(track, far + 1, frame=8, position=2)]
+    fresh = [st(track, 0.0, frame=100), st(track, 1.0, frame=101)]
+    env = NfsEnv(StaleClient(stale, fresh), track)
+    obs, _ = env.reset()
+    assert obs[18] == pytest.approx(0.5)  # position 1/2 from the fresh frame, not stale
+    _, r, _, _, _ = env.step(A)
+    assert abs(r) < 2.0  # ~1 m of progress, not a half-lap jump
