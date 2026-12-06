@@ -31,7 +31,11 @@ public:
     void stop();
 
     // Game thread: hand one encoded state line to the server. Never blocks.
-    void publish(const std::string& line);
+    // Returns the mailbox sequence number, 0 if the frame was dropped.
+    uint64_t publish(const std::string& line);
+    // Game thread: latch `collided` until handed over, encode and publish
+    // (see publish_state in mailbox.h). Never blocks.
+    uint64_t publish_state(const GameState& s, bool* encode_failed = nullptr);
     // Game thread: next received command, if any. Never blocks.
     bool poll_command(Command& out);
 
@@ -45,6 +49,7 @@ public:
         long sent = 0;           // whole lines written to a client
         long clients = 0;        // connections accepted
         long bad_commands = 0;   // unparsable command lines
+        long long bytes_sent = 0;  // bytes accepted by send() in total
         bool client_connected = false;
     };
     Stats stats() const;
@@ -55,6 +60,7 @@ private:
 
     LatestMailbox frames_;
     CommandQueue commands_;
+    CollisionLatch latch_;  // game thread only
     HANDLE thread_ = nullptr;
     HANDLE ev_stop_ = nullptr;
     HANDLE ev_frame_ = nullptr;
@@ -63,6 +69,7 @@ private:
     std::string bind_ip_ = "127.0.0.1";
     volatile long bound_port_ = 0;
     volatile long sent_ = 0, clients_ = 0, bad_commands_ = 0, connected_ = 0;
+    volatile LONG64 bytes_sent_ = 0;
 };
 
 }  // namespace nfsrl
