@@ -29,4 +29,5 @@ Attach OK, SHA-256 MATCH v1.3, MainLoop signature MATCH (the widescreen mod does
 - `simTime` is frozen during the pre-race phase, so reset detection must key on `staging`/`active`, not on time advancing. This fits the rule added in Task 7 (non-running frame seen first).
 - Speed unit is m/s; observation scaling (`speed/100`) is sensible for 0 to 70 m/s.
 - Y is the up axis; use x,z for track projection.
-- Still open: `totalLaps` (derive from lengths), collision flag, finish detection (C15), left/right sign of steering, forward-wrong-way behaviour.
+- Steering sign (derived from the log, no human note needed): positive `steer` increases `heading_yup` (49 samples at speed above 15 m/s, correlation 0.68; mean heading change +21.6 degrees per second at steer above 0.2, -15.2 at steer below -0.2). The Track/lateral sign convention must be calibrated against this, not against the words "left/right".
+- Still open: `totalLaps` (derive from lengths), collision flag, finish detection (C15), forward-wrong-way behaviour.
