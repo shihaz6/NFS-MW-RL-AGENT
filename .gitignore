@@ -1,0 +1,7 @@
+game/
+.venv/
+__pycache__/
+*.zip
+runs/
+*.pt
+*.zip
