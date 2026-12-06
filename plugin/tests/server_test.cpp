@@ -47,6 +47,76 @@ void test_command_queue() {
     CHECK(!q.try_pop(c));
 }
 
+// ---- collision latch (fix round 1, finding 1) -----------------------------
+GameState frame_state(long long f, bool collided, const char* rs = "running") {
+    GameState g;
+    g.frame = f;
+    g.collided = collided;
+    g.race_state = rs;
+    return g;
+}
+
+bool take(LatestMailbox& mb, uint64_t& seen, GameState& out) {
+    std::string line;
+    return mb.take_if_newer(seen, line) && parse_state(line, out);
+}
+
+void test_collision_latch_slow_consumer() {
+    LatestMailbox mb;
+    CollisionLatch latch;
+    uint64_t seen = 0;
+    GameState p;
+    // collided frame, then more frames before the consumer takes anything
+    CHECK(publish_state(frame_state(1, true), latch, mb) != 0);
+    for (int f = 2; f <= 5; ++f) CHECK(publish_state(frame_state(f, false), latch, mb) != 0);
+    CHECK(take(mb, seen, p) && p.frame == 5 && p.collided);  // latched until handed over
+    CHECK(publish_state(frame_state(6, false), latch, mb) != 0);
+    CHECK(take(mb, seen, p) && p.frame == 6 && !p.collided);  // cleared once taken
+    CHECK(publish_state(frame_state(7, false), latch, mb) != 0);
+    CHECK(take(mb, seen, p) && p.frame == 7 && !p.collided);
+}
+
+void test_collision_latch_fast_consumer_sees_each_once() {
+    LatestMailbox mb;
+    CollisionLatch latch;
+    uint64_t seen = 0;
+    std::vector<long long> collided_frames;
+    for (int f = 1; f <= 20; ++f) {
+        bool c = (f == 3 || f == 4 || f == 10);
+        CHECK(publish_state(frame_state(f, c), latch, mb) != 0);
+        GameState p;
+        CHECK(take(mb, seen, p) && p.frame == f);
+        if (p.collided) collided_frames.push_back(p.frame);
+    }
+    CHECK(collided_frames.size() == 3);
+    if (collided_frames.size() == 3)
+        CHECK(collided_frames[0] == 3 && collided_frames[1] == 4 && collided_frames[2] == 10);
+}
+
+void test_collision_latch_cleared_outside_running() {
+    LatestMailbox mb;
+    CollisionLatch latch;
+    uint64_t seen = 0;
+    GameState p;
+    publish_state(frame_state(1, true), latch, mb);  // never taken
+    publish_state(frame_state(2, false, "countdown"), latch, mb);  // restart
+    CHECK(take(mb, seen, p) && p.frame == 2 && !p.collided);
+    publish_state(frame_state(3, false), latch, mb);
+    CHECK(take(mb, seen, p) && p.frame == 3 && !p.collided);
+}
+
+void test_publish_returns_seq_and_taken_seq() {
+    LatestMailbox mb;
+    uint64_t a = mb.try_put("a
+"), b = mb.try_put("b
+");
+    CHECK(a != 0 && b == a + 1);
+    CHECK(mb.taken_seq() == 0);
+    uint64_t seen = 0;
+    std::string out;
+    CHECK(mb.take_if_newer(seen, out) && mb.taken_seq() == b);
+}
+
 SOCKET connect_to(uint16_t port) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in a{};
@@ -222,6 +292,50 @@ void test_server_roundtrip_and_slow_client() {
     srv.stop();  // idempotent
 }
 
+// ---- plugin-side backlog bound (fix round 1, finding 2) --------------------
+// A client that never reads. Its own receive buffer is pinned to 4 KiB so
+// the measurement isolates the plugin side. Bytes accepted by send() before
+// it would block = client SO_RCVBUF (4 KiB) + plugin SO_SNDBUF (8 KiB, see
+// CLIENT_SNDBUF_BYTES in server.cpp) + at most one line that Winsock lets
+// overshoot the buffer (~1 KiB here). The assertion allows 24 KiB for
+// Windows rounding and in-flight segments; the Windows default send buffer
+// (64 KiB, auto-tuned upward) alone would exceed it.
+void test_slow_client_backlog_bounded() {
+    TcpServer srv;
+    CHECK(srv.start(0));
+    CHECK(srv.wait_listening(3000));
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int rcv = 4096;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (const char*)&rcv, sizeof rcv);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(srv.port());
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(connect(s, (sockaddr*)&a, sizeof a) == 0);
+    for (int i = 0; i < 300 && !srv.stats().client_connected; ++i) Sleep(10);
+    CHECK(srv.stats().client_connected);
+    for (int i = 0; i < 1500; ++i) {  // ~1.5 s of frames, never read
+        srv.publish(state_line(i));
+        Sleep(1);
+    }
+    Sleep(200);
+    long long b1 = srv.stats().bytes_sent;
+    for (int i = 0; i < 200; ++i) {
+        srv.publish(state_line(2000 + i));
+        Sleep(1);
+    }
+    Sleep(200);
+    long long b2 = srv.stats().bytes_sent;
+    std::printf("  never-reading client: %lld bytes accepted by send (then %lld), line %u bytes
+", b1, b2,
+                (unsigned)state_line(0).size());
+    CHECK(b2 > 0);
+    CHECK(b2 <= 24 * 1024);
+    CHECK(b2 - b1 <= 2048);  // plateaued: no further growth while blocked
+    closesocket(s);
+    srv.stop();
+}
+
 void test_port_in_use_does_not_block() {
     TcpServer a;
     CHECK(a.start(0));
@@ -241,7 +355,12 @@ int main() {
     WSAStartup(MAKEWORD(2, 2), &wsa);
     test_latest_mailbox();
     test_command_queue();
+    test_publish_returns_seq_and_taken_seq();
+    test_collision_latch_slow_consumer();
+    test_collision_latch_fast_consumer_sees_each_once();
+    test_collision_latch_cleared_outside_running();
     test_server_roundtrip_and_slow_client();
+    test_slow_client_backlog_bounded();
     test_port_in_use_does_not_block();
     WSACleanup();
     return test_summary("server_test");
