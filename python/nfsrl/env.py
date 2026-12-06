@@ -1,0 +1,103 @@
+"""Gymnasium environment over a GameClient."""
+from __future__ import annotations
+
+import time
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from .client import ConnectionLost
+from .obs import OBS_DIM, build_obs
+from .protocol import GameState
+from .reward import RewardConfig, compute_reward
+from .track import Track
+
+RESET_TIMEOUT_S = 60.0
+
+
+class NfsEnvError(RuntimeError):
+    """Unrecoverable environment failure (lost connection, timeout, bad state)."""
+
+
+class NfsEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, client, track: Track, reward_cfg: RewardConfig | None = None,
+                 max_steps: int = 20000, reset_timeout: float = RESET_TIMEOUT_S,
+                 clock=time.monotonic):
+        super().__init__()
+        self.client = client
+        self.track = track
+        self.reward_cfg = reward_cfg if reward_cfg is not None else RewardConfig()
+        self.max_steps = max_steps
+        self.reset_timeout = reset_timeout
+        self._clock = clock
+        self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_DIM,), dtype=np.float32)
+        self.action_space = spaces.Box(
+            low=np.array([-1, 0, 0], dtype=np.float32),
+            high=np.array([1, 1, 1], dtype=np.float32), dtype=np.float32)
+        self._prev: GameState | None = None
+        self._steps = 0
+        self._done = True  # must reset() before step()
+
+    def _recv(self) -> GameState:
+        try:
+            return self.client.recv_state()
+        except ConnectionLost as e:
+            raise NfsEnvError(f"connection to game lost: {e}") from e
+
+    def _obs(self, state: GameState) -> np.ndarray:
+        try:
+            return build_obs(state, self.track)
+        except ValueError as e:
+            raise NfsEnvError(f"invalid game state (non-finite or malformed): {e}") from e
+
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
+        self._done = True
+        try:
+            self.client.reset()
+        except ConnectionLost as e:
+            raise NfsEnvError(f"connection to game lost: {e}") from e
+        deadline = self._clock() + self.reset_timeout
+        while True:
+            state = self._recv()
+            if state.race_state == "running":
+                break
+            if self._clock() >= deadline:
+                raise NfsEnvError(
+                    f"timed out after {self.reset_timeout:.0f}s waiting for "
+                    f"race_state 'running' (last: {state.race_state!r})")
+        obs = self._obs(state)
+        self._prev, self._steps, self._done = state, 0, False
+        return obs, {"race_state": state.race_state}
+
+    def step(self, action):
+        if self._done or self._prev is None:
+            raise NfsEnvError("episode is over; call reset() before step()")
+        a = np.asarray(action, dtype=np.float64).reshape(-1)
+        if a.shape != (3,) or not np.all(np.isfinite(a)):
+            raise ValueError(f"action must be 3 finite numbers, got {action!r}")
+        try:
+            self.client.send_action(float(a[0]), float(a[1]), float(a[2]))
+        except ConnectionLost as e:
+            raise NfsEnvError(f"connection to game lost: {e}") from e
+        state = self._recv()
+        obs = self._obs(state)
+        try:
+            reward = compute_reward(self._prev, state, self.track, self.reward_cfg)
+        except ValueError as e:
+            raise NfsEnvError(f"invalid game state (non-finite or malformed): {e}") from e
+        self._prev = state
+        self._steps += 1
+        terminated = state.race_state == "finished"
+        truncated = (not terminated) and self._steps >= self.max_steps
+        self._done = terminated or truncated
+        info = {"race_state": state.race_state, "position": state.position,
+                "lap": state.lap, "collided": state.collided,
+                "wrong_way": state.wrong_way}
+        return obs, reward, terminated, truncated, info
+
+    def close(self):
+        self.client.close()
