@@ -57,6 +57,7 @@ class NfsEnv(gym.Env):
         super().reset(seed=seed)
         self._done = True
         try:
+            self.client.drain()  # drop pre-reset frames so none is taken as the start state
             self.client.reset()
         except ConnectionLost as e:
             raise NfsEnvError(f"connection to game lost: {e}") from e
