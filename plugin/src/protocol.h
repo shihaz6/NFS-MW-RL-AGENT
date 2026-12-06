@@ -34,6 +34,7 @@ struct Command {
     double timescale = 1.0;                     // Timescale
 };
 
+// Returns an empty string if any float field is NaN/inf (never emits fake values).
 // Encodes one state message, terminated by '\n'.
 std::string encode_state(const GameState& s);
 // Parses a state line (used by tests / tools). Returns false on malformed input.
