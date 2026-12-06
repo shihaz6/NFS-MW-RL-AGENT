@@ -29,10 +29,12 @@
 //   laps                = 1 + round((raceLen - firstLapLen) / lapLen) (verified to give 2 for a
 //                         2-lap circuit), else u8 [[PARMS+4]+0x28] if that index exists, else 1
 //   wrong_way           = AIVehicleHuman wrong-way byte (verified to track reversing, C13)
-//   collided            = UNCALIBRATED proxy, see collision_proxy(): true for one frame when the
+//   collided            = UNCALIBRATED proxy, see collision_proxy(): true for one frame here when the
 //                         car decelerates harder than COLLISION_DECEL_MS2 with brake < 0.5 while
 //                         running. The Volatile status-bit candidate FAILED live (run 3: 0 at
 //                         every confirmed impact) and is not used.
+//                         TcpServer::publish_state() latches it until a frame carrying it has
+//                         been handed to the client (CollisionLatch in mailbox.h).
 //   race_state          = see derive_race_state()
 #pragma once
 #include <cstdint>
