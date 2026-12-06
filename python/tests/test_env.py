@@ -176,3 +176,55 @@ def test_env_reset_ignores_stale_buffered_frames(track):
     assert obs[18] == pytest.approx(0.5)  # position 1/2 from the fresh frame, not stale
     _, r, _, _, _ = env.step(A)
     assert abs(r) < 2.0  # ~1 m of progress, not a half-lap jump
+
+
+def _prime(track):
+    """Env that already ran one episode: last seen frame=50, t=5.0."""
+    c = FakeClient([st(track, 10, frame=49, t=4.9), st(track, 11, frame=50, t=5.0)])
+    env = NfsEnv(c, track)
+    env.reset()
+    env.step(A)
+    return env, c
+
+
+def test_env_reset_skips_stale_running_frames_delivered_after_reset(track):
+    env, c = _prime(track)
+    far = track.length / 2
+    c.states = [
+        st(track, far, frame=51, t=5.1, position=1),          # stale, pre-reset, running
+        st(track, far + 1, frame=52, t=5.2, position=1),      # stale, pre-reset, running
+        st(track, 0.0, race_state="countdown", frame=1, t=0.0, position=2),
+        st(track, 0.0, frame=2, t=0.1, position=2),            # fresh start
+        st(track, 1.0, frame=3, t=0.2, position=2),
+    ]
+    obs, _ = env.reset()
+    assert obs[18] == pytest.approx(1.0)  # position 2/2 from the fresh frame
+    _, r, _, _, _ = env.step(A)
+    assert abs(r) < 2.0  # ~1 m, not a half-lap jump
+
+
+def test_env_reset_accepts_running_when_time_goes_backwards(track):
+    env, c = _prime(track)
+    c.states = [st(track, 0.0, frame=2, t=0.1, position=2)]  # no countdown seen
+    obs, _ = env.reset()
+    assert obs[18] == pytest.approx(1.0)
+
+
+def test_env_reset_times_out_if_only_stale_running_frames(track):
+    env, c = _prime(track)
+    t = [0.0]
+
+    def clock():
+        t[0] += 10.0
+        return t[0]
+
+    env._clock = clock
+    n = [51]
+
+    def stale():
+        n[0] += 1
+        return st(track, 10, frame=n[0], t=n[0] / 10)
+
+    c.then = stale
+    with pytest.raises(NfsEnvError, match="running"):
+        env.reset()
