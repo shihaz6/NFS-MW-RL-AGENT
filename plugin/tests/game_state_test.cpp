@@ -185,6 +185,24 @@ void test_finished_flag() {
     CHECK(read_game_state(w.m, tr).race_state == "finished");
     w.m.u8(RS + 0x198A, 0);  // finished wins even if no longer actively racing
     CHECK(read_game_state(w.m, tr).race_state == "finished");
+    // a restart shows staging 1 (run 3): countdown even if the finished flag
+    // were left over from the previous race
+    w.m.u8(RS + 0x198A, 1);
+    w.m.u8(V + 0xB1, 1);
+    CHECK(read_game_state(w.m, tr).race_state == "countdown");
+    CHECK(std::string(derive_race_state(true, true, 1, 1)) == "countdown");
+}
+
+void test_restart_resets_rank_memory() {
+    World w;
+    build(w, 1, 0, 1);
+    StateTracker tr;
+    CHECK(read_game_state(w.m, tr).position == 2);
+    w.m.u8(V + 0xB1, 1);  // restart: countdown, sim time keeps counting (run 3)
+    w.m.i32(ri(0) + 0x10, 0);
+    w.m.f32(0x9885D8, 150.0f);
+    GameState s = read_game_state(w.m, tr);
+    CHECK(s.race_state == "countdown" && s.position == 0);
 }
 
 void test_rank_zero_is_transient() {
@@ -300,6 +318,7 @@ int main() {
     test_guards_return_loading();
     test_race_state_matrix();
     test_finished_flag();
+    test_restart_resets_rank_memory();
     test_rank_zero_is_transient();
     test_laps();
     test_heading();
