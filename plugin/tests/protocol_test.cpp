@@ -1,3 +1,4 @@
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -66,12 +67,30 @@ static void test_rejects_garbage() {
     CHECK(!parse_state("garbage", g));
 }
 
+static void test_encode_rejects_non_finite() {
+    const double nan = std::nan(""), inf = HUGE_VAL;
+    GameState s = make(1);
+    s.t = nan;
+    CHECK(encode_state(s).empty());
+    s = make(1);
+    s.player.speed = inf;
+    CHECK(encode_state(s).empty());
+    s = make(2);
+    s.rivals[1].x = -inf;
+    CHECK(encode_state(s).empty());
+    s = make(1);
+    s.heading = nan;
+    CHECK(encode_state(s).empty());
+    CHECK(!encode_state(make(1)).empty());
+}
+
 int main() {
     test_roundtrip_state();
     test_zero_rivals();
     test_action_clamps();
     test_other_commands();
     test_rejects_garbage();
+    test_encode_rejects_non_finite();
     if (g_fail) { std::printf("%d check(s) FAILED\n", g_fail); return 1; }
     std::printf("protocol_test: all passed\n");
     return 0;
