@@ -25,9 +25,9 @@ Toolchain: `C:\mw\x32\mingw32\bin` (i686 g++ 16.2, cmake, ninja). The script put
 
 ## Per frame (game thread, never blocks)
 
-`read_game_state()` reads memory through `ReadProcessMemory` on its own process, so a bad pointer returns an error instead of faulting. `encode_state()` encodes the result. If encoding returns an empty string because of a non-finite value, the frame is skipped and logged. Otherwise the line goes to `TcpServer::publish()`, which uses a newest-wins mailbox with a try-lock and an event signal.
+`read_game_state()` reads memory through `ReadProcessMemory` on its own process, so a bad pointer returns an error instead of faulting. `encode_state()` encodes the result. If encoding returns an empty string because of a non-finite value, the frame is skipped and logged. Otherwise the line goes to `TcpServer::publish_state()`, which uses a newest-wins mailbox with a try-lock and an event signal. `collided` is latched there: it is sent as true on every frame until the server thread has taken a frame that carried it, so a client that skips frames still sees each collision. The latch clears outside `running`. Without a client, frames are consumed and discarded.
 
-The server thread sends whole lines only. A slow client gets the newest frame, and older frames are dropped. When the client disconnects, the game is unaffected. `poll_command()` pops from a bounded queue with a try-lock. The log gets race-state transitions, connects and disconnects, and stats every 18000 frames. Nothing is logged per frame.
+The server thread sends whole lines only. It takes the newest frame from the mailbox whenever the socket accepts data, and frames published in between are dropped. The plugin-side backlog is bounded: the client socket's `SO_SNDBUF` is 8 KiB (`CLIENT_SNDBUF_BYTES` in `server.cpp`, about 8-16 lines). The client's own kernel receive buffer is **not** bounded by the plugin. A client that reads slower than the game frame rate therefore still finds older lines queued on its side, up to its receive-buffer size. It must drain to the newest line itself; that Python client change is a separate follow-up. When the client disconnects, the game is unaffected. `poll_command()` pops from a bounded queue with a try-lock. The log gets race-state transitions, connects and disconnects, and stats every 18000 frames. Nothing is logged per frame.
 
 ## State mapping (`game_state.h` has the authoritative comments)
 
@@ -45,7 +45,7 @@ The server thread sends whole lines only. A slow client gets the newest frame, a
 | `lap` | laps completed (0 at the start, +1 per line crossing) | verified (run 2, C10) |
 | `laps` | `1 + round((raceLen − firstLap) / lapLen)`; else `u8 [[PARMS+4]+0x28]`; else 1 | derived value verified = 2 for 2 laps; `totalLaps` is not readable |
 | `wrong_way` | AIVehicleHuman byte +0x79C (vtable checked) | tracks reversing (C13); forward-wrong-way not tested |
-| `collided` | **UNCALIBRATED proxy**: true for one frame when `(prevSpeed − speed)/dt > 25 m/s²`, brake < 0.5, running, dt > 0, and the position jump is ≤ 50 m | volStatus candidate FAILED (run 3) and is not used |
+| `collided` | **UNCALIBRATED proxy**, latched until delivered (see above): an event fires when `(prevSpeed − speed)/dt > 25 m/s²`, brake < 0.5, running, dt > 0, and the position jump is ≤ 50 m | volStatus candidate FAILED (run 3) and is not used |
 | `race_state` | see below | |
 | `t` | `Sim::_mTime` | not reset by a restart (run 3) |
 | `frame` | plugin frame counter since load | not reset by a restart |
