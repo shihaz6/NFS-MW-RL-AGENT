@@ -1,0 +1,248 @@
+// Offline tests of the mailbox, the command queue and the TCP server thread.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+#include "../src/mailbox.h"
+#include "../src/protocol.h"
+#include "../src/server.h"
+#include "test_util.h"
+
+using namespace nfsrl;
+
+namespace {
+
+void test_latest_mailbox() {
+    LatestMailbox mb;
+    uint64_t seen = 0;
+    std::string out;
+    CHECK(!mb.take_if_newer(seen, out));  // empty
+    CHECK(mb.try_put("a\n"));
+    CHECK(mb.try_put("b\n"));  // overwrites: old frames are dropped
+    CHECK(mb.take_if_newer(seen, out) && out == "b\n");
+    CHECK(!mb.take_if_newer(seen, out));  // nothing newer
+    CHECK(mb.try_put("c\n"));
+    CHECK(mb.take_if_newer(seen, out) && out == "c\n");
+    CHECK(mb.published() == 3);
+}
+
+void test_command_queue() {
+    CommandQueue q(4);
+    Command c;
+    CHECK(!q.try_pop(c));
+    for (int i = 0; i < 6; ++i) {
+        Command in;
+        in.type = CommandType::Timescale;
+        in.timescale = i;
+        q.push(in);
+    }
+    CHECK(q.dropped() == 2);  // bounded: oldest dropped
+    CHECK(q.try_pop(c) && c.timescale == 2);
+    CHECK(q.try_pop(c) && c.timescale == 3);
+    CHECK(q.try_pop(c) && c.timescale == 4);
+    CHECK(q.try_pop(c) && c.timescale == 5);
+    CHECK(!q.try_pop(c));
+}
+
+SOCKET connect_to(uint16_t port) {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(s, (sockaddr*)&a, sizeof a) != 0) {
+        closesocket(s);
+        return INVALID_SOCKET;
+    }
+    DWORD tmo = 3000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
+    return s;
+}
+
+// Reads whole lines until `want` lines or timeout/EOF.
+std::vector<std::string> read_lines(SOCKET s, size_t want, std::string& buf) {
+    std::vector<std::string> lines;
+    char tmp[8192];
+    while (lines.size() < want) {
+        size_t nl;
+        while ((nl = buf.find('\n')) != std::string::npos && lines.size() < want) {
+            lines.push_back(buf.substr(0, nl + 1));
+            buf.erase(0, nl + 1);
+        }
+        if (lines.size() >= want) break;
+        int n = recv(s, tmp, sizeof tmp, 0);
+        if (n <= 0) break;
+        buf.append(tmp, (size_t)n);
+    }
+    return lines;
+}
+
+std::string state_line(long long frame) {
+    GameState g;
+    g.frame = frame;
+    g.race_state = "running";
+    for (int i = 0; i < 7; ++i) g.rivals.push_back({1.0 * i, 2.0, 3.0, 40.0, 0.5});
+    return encode_state(g);
+}
+
+void test_server_roundtrip_and_slow_client() {
+    TcpServer srv;
+    CHECK(srv.start(0));  // ephemeral port
+    CHECK(srv.wait_listening(3000));
+    uint16_t port = srv.port();
+    CHECK(port != 0);
+
+    // publish with no client connected: must not block, frames are dropped
+    for (int i = 0; i < 1000; ++i) srv.publish(state_line(i));
+
+    SOCKET c = connect_to(port);
+    CHECK(c != INVALID_SOCKET);
+    for (int i = 0; i < 300 && !srv.stats().client_connected; ++i) Sleep(10);
+    CHECK(srv.stats().client_connected);
+
+    // newest frame is delivered and parses
+    std::string buf;
+    srv.publish(state_line(5000));
+    auto lines = read_lines(c, 1, buf);
+    CHECK(lines.size() == 1);
+    GameState g;
+    CHECK(!lines.empty() && parse_state(lines[0], g) && g.frame >= 999);
+
+    // slow client: publish a burst far faster than it reads. publish() must
+    // never block, and the client gets whole lines with old frames dropped.
+    const int N = 20000;
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    double worst_us = 0;
+    for (int i = 0; i < N; ++i) {
+        std::string line = state_line(10000 + i);
+        LARGE_INTEGER a, b;
+        QueryPerformanceCounter(&a);
+        srv.publish(line);
+        QueryPerformanceCounter(&b);
+        double us = 1e6 * (double)(b.QuadPart - a.QuadPart) / (double)f.QuadPart;
+        if (us > worst_us) worst_us = us;
+    }
+    QueryPerformanceCounter(&t1);
+    double total_ms = 1e3 * (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart;
+    std::printf("  burst: %d publishes in %.1f ms, worst single publish %.1f us\n", N, total_ms, worst_us);
+    CHECK(worst_us < 20000.0);  // generous: never waits on the socket
+    Sleep(200);
+    long long last = -1;
+    int got = 0;
+    bool all_parse = true, increasing = true;
+    for (;;) {
+        auto ls = read_lines(c, 1, buf);
+        if (ls.empty()) break;
+        GameState s;
+        if (!parse_state(ls[0], s)) { all_parse = false; break; }
+        if (s.frame <= last) increasing = false;
+        last = s.frame;
+        ++got;
+        if (s.frame == 10000 + N - 1) break;
+    }
+    std::printf("  slow client received %d of %d burst frames, last=%lld\n", got, N, last);
+    CHECK(all_parse && increasing);
+    CHECK(last == 10000 + N - 1);  // the newest frame always arrives
+    CHECK(got < N);                // and old ones were dropped
+
+    // commands from the client reach poll_command (bad lines are ignored)
+    const char* cmds =
+        "{\"type\":\"action\",\"steer\":0.5,\"throttle\":1,\"brake\":0}\n"
+        "garbage\n"
+        "{\"type\":\"reset\"}\r\n";
+    send(c, cmds, (int)strlen(cmds), 0);
+    Command cmd;
+    std::vector<Command> got_cmds;
+    for (int i = 0; i < 300 && got_cmds.size() < 2; ++i) {
+        while (srv.poll_command(cmd)) got_cmds.push_back(cmd);
+        Sleep(10);
+    }
+    CHECK(got_cmds.size() == 2);
+    if (got_cmds.size() == 2) {
+        CHECK(got_cmds[0].type == CommandType::Action && got_cmds[0].steer == 0.5);
+        CHECK(got_cmds[1].type == CommandType::Reset);
+    }
+    CHECK(srv.stats().bad_commands == 1);
+
+    // client disconnect: the producer keeps running at full speed
+    closesocket(c);
+    for (int i = 0; i < 300 && srv.stats().client_connected; ++i) {
+        srv.publish(state_line(i));
+        Sleep(10);
+    }
+    CHECK(!srv.stats().client_connected);
+    QueryPerformanceCounter(&t0);
+    for (int i = 0; i < 5000; ++i) srv.publish(state_line(i));
+    QueryPerformanceCounter(&t1);
+    total_ms = 1e3 * (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart;
+    std::printf("  after disconnect: 5000 publishes in %.1f ms\n", total_ms);
+    CHECK(total_ms < 2000.0);
+
+    // a new client can connect again and gets fresh frames
+    SOCKET c2 = connect_to(port);
+    CHECK(c2 != INVALID_SOCKET);
+    for (int i = 0; i < 300 && !srv.stats().client_connected; ++i) Sleep(10);
+    srv.publish(state_line(77777));
+    std::string buf2;
+    bool saw = false;
+    for (int i = 0; i < 50 && !saw; ++i) {
+        auto ls = read_lines(c2, 1, buf2);
+        if (ls.empty()) break;
+        GameState s;
+        saw = parse_state(ls[0], s) && s.frame == 77777;
+        if (!saw) srv.publish(state_line(77777));
+    }
+    CHECK(saw);
+
+    // a second simultaneous client replaces the first
+    SOCKET c3 = connect_to(port);
+    CHECK(c3 != INVALID_SOCKET);
+    Sleep(200);
+    srv.publish(state_line(88888));
+    std::string buf3;
+    auto l3 = read_lines(c3, 1, buf3);
+    CHECK(l3.size() == 1);
+    char tmp[64];
+    DWORD tmo = 1000;
+    setsockopt(c2, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
+    int n = 0;
+    while ((n = recv(c2, tmp, sizeof tmp, 0)) > 0) {}
+    CHECK(n == 0 || n == SOCKET_ERROR);  // old client was closed by the server
+    closesocket(c2);
+    closesocket(c3);
+
+    srv.stop();
+    CHECK(!srv.stats().client_connected);
+    CHECK(connect_to(port) == INVALID_SOCKET);  // listener gone after stop
+    srv.stop();  // idempotent
+}
+
+void test_port_in_use_does_not_block() {
+    TcpServer a;
+    CHECK(a.start(0));
+    CHECK(a.wait_listening(3000));
+    TcpServer b;
+    CHECK(b.start(a.port()));       // bind fails inside the thread, retried
+    CHECK(!b.wait_listening(300));  // never listening while the port is taken
+    b.publish("x\n");               // still non-blocking
+    b.stop();
+    a.stop();
+}
+
+}  // namespace
+
+int main() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    test_latest_mailbox();
+    test_command_queue();
+    test_server_roundtrip_and_slow_client();
+    test_port_in_use_does_not_block();
+    WSACleanup();
+    return test_summary("server_test");
+}
