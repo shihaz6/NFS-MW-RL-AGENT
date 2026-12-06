@@ -312,15 +312,15 @@ void test_slow_client_backlog_bounded() {
     CHECK(connect(s, (sockaddr*)&a, sizeof a) == 0);
     for (int i = 0; i < 300 && !srv.stats().client_connected; ++i) Sleep(10);
     CHECK(srv.stats().client_connected);
-    for (int i = 0; i < 1500; ++i) {  // ~1.5 s of frames, never read
+    for (int i = 0; i < 4000; ++i) {  // never read; Sleep(1) is ~15.6 ms on the default timer
         srv.publish(state_line(i));
-        Sleep(1);
+        if (i % 20 == 0) Sleep(1);
     }
     Sleep(200);
     long long b1 = srv.stats().bytes_sent;
     for (int i = 0; i < 200; ++i) {
-        srv.publish(state_line(2000 + i));
-        Sleep(1);
+        srv.publish(state_line(5000 + i));
+        if (i % 20 == 0) Sleep(1);
     }
     Sleep(200);
     long long b2 = srv.stats().bytes_sent;
