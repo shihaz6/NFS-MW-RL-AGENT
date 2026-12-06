@@ -39,13 +39,16 @@ class NfsEnv(gym.Env):
             high=np.array([1, 1, 1], dtype=np.float32), dtype=np.float32)
         self._prev: GameState | None = None
         self._steps = 0
+        self._last_seen: tuple[int, float] | None = None  # (frame, t) of newest frame
         self._done = True  # must reset() before step()
 
     def _recv(self) -> GameState:
         try:
-            return self.client.recv_state()
+            state = self.client.recv_state()
         except ConnectionLost as e:
             raise NfsEnvError(f"connection to game lost: {e}") from e
+        self._last_seen = (state.frame, state.t)
+        return state
 
     def _obs(self, state: GameState) -> np.ndarray:
         try:
@@ -61,10 +64,18 @@ class NfsEnv(gym.Env):
             self.client.reset()
         except ConnectionLost as e:
             raise NfsEnvError(f"connection to game lost: {e}") from e
+        # Frames already in flight when the reset was sent may still be 'running'.
+        # Accept a running frame only with evidence the game restarted: a non-running
+        # frame (loading/countdown) was seen after the reset, or frame/t went
+        # backwards vs. the last pre-reset frame. No history (first reset): accept.
+        ref = self._last_seen
+        restarted = ref is None
         deadline = self._clock() + self.reset_timeout
         while True:
             state = self._recv()
-            if state.race_state == "running":
+            if state.race_state != "running":
+                restarted = True
+            elif restarted or state.frame < ref[0] or state.t < ref[1]:
                 break
             if self._clock() >= deadline:
                 raise NfsEnvError(
