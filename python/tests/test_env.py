@@ -1,0 +1,148 @@
+import math
+
+import numpy as np
+import pytest
+
+from nfsrl.client import ConnectionLost
+from nfsrl.env import NfsEnv, NfsEnvError
+from nfsrl.protocol import Car, GameState
+from nfsrl.track import Track
+
+R = 100.0
+
+
+def circle(n=360, r=R):
+    th = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    return np.stack([r * np.cos(th), r * np.sin(th)], axis=1)
+
+
+@pytest.fixture
+def track():
+    return Track.from_laps([circle(), circle(n=500)])
+
+
+def st(track, s_m=10.0, race_state="running", **kw):
+    th = (s_m % track.length) / track.length * 2 * math.pi
+    d = dict(frame=0, t=0.0,
+             player=Car(R * math.cos(th), R * math.sin(th), 0.0, 20.0, 0.0),
+             heading=math.pi / 2, steer=0.0, collided=False, wrong_way=False,
+             rivals=[], position=1, num_racers=2, lap=0, laps=1,
+             race_state=race_state)
+    d.update(kw)
+    return GameState(**d)
+
+
+class FakeClient:
+    def __init__(self, states, then=None):
+        self.states = list(states)
+        self.then = then  # callable returning a state once script is exhausted
+        self.actions = []
+        self.resets = 0
+
+    def recv_state(self):
+        if self.states:
+            s = self.states.pop(0)
+            if isinstance(s, Exception):
+                raise s
+            return s
+        if self.then:
+            return self.then()
+        raise ConnectionLost("eof")
+
+    def send_action(self, steer, throttle, brake):
+        self.actions.append((steer, throttle, brake))
+
+    def reset(self):
+        self.resets += 1
+
+    def set_timescale(self, v):
+        pass
+
+    def close(self):
+        pass
+
+
+A = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+
+def test_spaces(track):
+    env = NfsEnv(FakeClient([]), track)
+    assert env.observation_space.shape == (20,)
+    assert env.action_space.shape == (3,)
+    np.testing.assert_array_equal(env.action_space.low, [-1, 0, 0])
+    np.testing.assert_array_equal(env.action_space.high, [1, 1, 1])
+
+
+def test_env_reset_waits_for_running(track):
+    c = FakeClient([st(track, race_state="loading"), st(track, race_state="countdown"),
+                    st(track, race_state="countdown"), st(track, race_state="running")])
+    env = NfsEnv(c, track)
+    obs, info = env.reset()
+    assert c.resets == 1
+    assert c.states == []
+    assert obs.shape == (20,)
+
+
+def test_env_reset_times_out(track):
+    t = [0.0]
+
+    def clock():
+        t[0] += 10.0
+        return t[0]
+
+    c = FakeClient([], then=lambda: st(track, race_state="loading"))
+    env = NfsEnv(c, track, clock=clock)
+    with pytest.raises(NfsEnvError, match="running"):
+        env.reset()
+
+
+def test_env_reset_connection_lost(track):
+    env = NfsEnv(FakeClient([ConnectionLost("boom")]), track)
+    with pytest.raises(NfsEnvError, match="connection"):
+        env.reset()
+
+
+def test_env_terminates_on_finish(track):
+    c = FakeClient([st(track), st(track, 12), st(track, 14, race_state="finished")])
+    env = NfsEnv(c, track)
+    env.reset()
+    _, _, term, trunc, _ = env.step(A)
+    assert not term and not trunc
+    _, r, term, trunc, _ = env.step(A)
+    assert term and not trunc
+    assert c.actions[0] == (0.0, 1.0, 0.0)
+    with pytest.raises(NfsEnvError, match="reset"):
+        env.step(A)  # must not keep stepping after the episode ended
+
+
+def test_env_win_bonus_in_step(track):
+    c = FakeClient([st(track), st(track, 10, race_state="finished", position=1)])
+    env = NfsEnv(c, track)
+    env.reset()
+    _, r, term, _, _ = env.step(A)
+    assert term and r > 15.0
+
+
+def test_env_truncates_at_max_steps(track):
+    c = FakeClient([st(track)], then=lambda: st(track, 11))
+    env = NfsEnv(c, track, max_steps=3)
+    env.reset()
+    flags = [env.step(A)[2:4] for _ in range(3)]
+    assert flags[0] == (False, False) and flags[1] == (False, False)
+    assert flags[2] == (False, True)
+
+
+def test_env_nan_state_is_clear_error(track):
+    bad = st(track, 12)
+    bad.player.speed = float("nan")
+    env = NfsEnv(FakeClient([st(track), bad]), track)
+    env.reset()
+    with pytest.raises(NfsEnvError, match="non-finite|finite"):
+        env.step(A)
+
+
+def test_env_step_connection_lost(track):
+    env = NfsEnv(FakeClient([st(track)]), track)
+    env.reset()
+    with pytest.raises(NfsEnvError, match="connection"):
+        env.step(A)
