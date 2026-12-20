@@ -27,7 +27,7 @@ add_link_options(-static -static-libgcc -static-libstdc++)
 
 add_library(nfsrl_core STATIC
   src/protocol.cpp src/mem.cpp src/log.cpp src/game_state.cpp src/server.cpp
-  src/hook.cpp src/version_check.cpp src/plugin.cpp)
+  src/hook.cpp src/version_check.cpp src/controls.cpp src/plugin.cpp)
 target_link_libraries(nfsrl_core PUBLIC ws2_32)
 
 function(nfsrl_asi name)
@@ -42,7 +42,7 @@ nfsrl_asi(nfsrl_wronghash)
 target_compile_definitions(nfsrl_wronghash PRIVATE NFSRL_FORCE_WRONG_HASH)
 
 enable_testing()
-foreach(t protocol_test game_state_test server_test hook_test version_test plugin_e2e_test)
+foreach(t protocol_test game_state_test server_test hook_test version_test plugin_e2e_test controls_test)
   add_executable(${t} tests/${t}.cpp)
   target_link_libraries(${t} PRIVATE nfsrl_core)
   if(NOT t STREQUAL "version_test")
