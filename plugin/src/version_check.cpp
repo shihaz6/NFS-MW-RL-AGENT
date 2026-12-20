@@ -146,7 +146,17 @@ VersionReport check_version(const IMemory& m, const VersionCheckInput& in) {
     if (site_read) {
         int32_t rel;
         std::memcpy(&rel, site + 1, 4);
-        r.callsite_ok = site[0] == 0xE8 && in.callsite + 5 + (uint32_t)rel == in.callsite_target;
+        uint32_t target = in.callsite + 5 + (uint32_t)rel;
+        r.callsite_ok = site[0] == 0xE8 && target == in.callsite_target;
+        uint8_t probe;
+        if (!r.callsite_ok && site[0] == 0xE8 && in.allow_chained_callsite && rd(m, target, probe)) {
+            r.callsite_ok = r.callsite_chained = true;
+            r.chained_target = target;
+            char t[96];
+            std::snprintf(t, sizeof t, "call site at 0x%08X is chained: another module hooked it (-> 0x%08X); ",
+                          in.callsite, target);
+            why += t;
+        }
     }
     if (!r.callsite_ok) {
         char t[64];
