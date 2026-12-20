@@ -29,10 +29,15 @@ struct VersionCheckInput {
     std::vector<uint8_t> mainloop_sig{MAINLOOP_SIG, MAINLOOP_SIG + sizeof MAINLOOP_SIG};
     uint32_t callsite = MAINLOOP_CALLSITE;
     uint32_t callsite_target = MAINLOOP_ADDR;
+    // Accept a call site that another ASI (e.g. the widescreen fix) already redirected: our
+    // stub is chained in front of its stub, which keeps calling MainLoop. The target must be readable.
+    bool allow_chained_callsite = false;
 };
 
 struct VersionReport {
     bool hash_ok = false, base_ok = false, sig_ok = false, callsite_ok = false;
+    bool callsite_chained = false;   // callsite_ok because another module's call target was accepted
+    uint32_t chained_target = 0;     // that target; hook it instead of MainLoop
     std::string actual_sha256;  // empty if the file could not be read
     std::string detail;         // human-readable reasons, for nfsrl.log
     bool allow_patch() const { return hash_ok && base_ok && sig_ok && callsite_ok; }
