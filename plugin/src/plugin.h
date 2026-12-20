@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 
+#include "controls.h"
 #include "mem.h"
 #include "version_check.h"
 
@@ -15,6 +16,11 @@ struct PluginConfig {
     std::string bind_ip = "127.0.0.1";
     const IMemory* mem = nullptr;        // game memory reader (ProcessMemory in the game)
     bool pin_module = true;              // keep the DLL mapped while hooked
+    // Controls. input_site = the `push DoFetchInput` in SimSystem::OnTask (0 = no input hook, tests).
+    uint32_t input_site = 0;
+    uint32_t input_target = 0;           // the function that push must hold (DoFetchInput)
+    IMemoryWriter* writer = nullptr;     // game memory writer (default ProcessMemory)
+    IGameActions* actions = nullptr;     // restart events (default LiveGameActions)
 };
 
 // Verifies the build; on any mismatch logs "REFUSED ..." and patches nothing.
