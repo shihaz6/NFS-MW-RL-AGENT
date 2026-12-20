@@ -245,3 +245,12 @@ def test_env_steps_on_newest_frame_with_frame_skip(track):
     env.step([0.0, 1.0, 0.0])
     # each step asks for a frame at least frame_skip newer than the last one it saw
     assert client.min_frames == [103, 106]
+
+
+def test_env_info_carries_sim_time(track):
+    client = FakeClient([st(track, 10.0, t=5.0), st(track, 11.0, t=5.5)])
+    env = NfsEnv(client, track)
+    _, info = env.reset()
+    assert info["t"] == 5.0
+    _, _, _, _, info = env.step([0.0, 1.0, 0.0])
+    assert info["t"] == 5.5
