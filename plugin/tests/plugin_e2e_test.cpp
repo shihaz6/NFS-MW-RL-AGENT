@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 
+#include "../src/controls.h"
 #include "../src/log.h"
 #include "../src/plugin.h"
 #include "../src/protocol.h"
@@ -26,6 +27,36 @@ extern "C" __attribute__((noinline, cdecl)) int fake_mainloop2(int ticks) {
     ++g_ml_calls;
     return ticks + 1;
 }
+
+// The game's DoFetchInput / ForEach stand-ins for the input hook site.
+int g_fetch_calls = 0;
+extern "C" __attribute__((noinline, cdecl)) int fake_fetch2(int x) {
+    ++g_fetch_calls;
+    return x;
+}
+extern "C" __attribute__((noinline, cdecl)) int fake_foreach2(int (*fn)(int)) { return fn(7); }
+
+// push fake_fetch2; call fake_foreach2; add esp,4; ret
+uint8_t* make_input_site() {
+    uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    uint8_t code[] = {0x68, 0, 0, 0, 0, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x04, 0xC3};
+    uint32_t fn = (uint32_t)(uintptr_t)&fake_fetch2;
+    std::memcpy(code + 1, &fn, 4);
+    int32_t rel = (int32_t)((uintptr_t)&fake_foreach2 - ((uintptr_t)buf + 5 + 5));
+    std::memcpy(code + 6, &rel, 4);
+    std::memcpy(buf, code, sizeof code);
+    DWORD old;
+    VirtualProtect(buf, 4096, PAGE_EXECUTE_READ, &old);
+    return buf;
+}
+
+struct CountingActions : IGameActions {
+    int calls = 0;
+    bool restart_race() override {
+        ++calls;
+        return true;
+    }
+};
 
 uint8_t* make_site() {
     uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -180,6 +211,58 @@ void test_serves_frames(const std::wstring& log) {
     VirtualFree(buf, 0, MEM_RELEASE);
 }
 
+void send_line(SOCKET c, const char* line) { send(c, line, (int)std::strlen(line), 0); }
+
+// Commands from a client reach the controls; the input hook is installed on
+// its own site, runs per call of the original, and is removed on stop.
+void test_controls_wiring(const std::wstring& log) {
+    ProcessMemory mem;
+    uint8_t* buf = make_site();
+    uint8_t* isite = make_input_site();
+    uint8_t iorig[5];
+    std::memcpy(iorig, isite, 5);
+    CountingActions actions;
+    PluginConfig cfg = make_config(buf, mem);
+    cfg.input_site = (uint32_t)(uintptr_t)isite;
+    cfg.input_target = (uint32_t)(uintptr_t)&fake_fetch2;
+    cfg.actions = &actions;
+    CHECK(plugin_start(cfg));
+    CHECK(std::memcmp(isite, iorig, 5) != 0);  // hooked
+    CHECK(plugin_wait_listening(3000));
+    SOCKET c = connect_to(plugin_status().port);
+    CHECK(c != INVALID_SOCKET);
+    Sleep(100);
+
+    int fetch0 = g_fetch_calls;
+    CHECK(((int (*)())isite)() == 7);  // the original's result still reaches ForEach's caller
+    CHECK(g_fetch_calls == fetch0 + 1);
+
+    send_line(c, "{\"type\":\"action\",\"steer\":0.5,\"throttle\":1,\"brake\":0}\n");
+    send_line(c, "{\"type\":\"timescale\",\"value\":100}\n");
+    send_line(c, "{\"type\":\"reset\"}\n");
+    for (int i = 0; i < 40; ++i) {
+        frame(buf);
+        ((int (*)())isite)();
+        Sleep(5);
+    }
+    // not in a race here (the fake process has no game memory): nothing is posted
+    CHECK(actions.calls == 0);
+    closesocket(c);
+    Sleep(50);
+    for (int i = 0; i < 5; ++i) frame(buf);
+
+    plugin_stop(false);
+    CHECK(std::memcmp(isite, iorig, 5) == 0);  // input hook removed, bytes restored
+    int f1 = g_fetch_calls;
+    CHECK(((int (*)())isite)() == 7 && g_fetch_calls == f1 + 1);
+    std::string text = slurp(log);
+    CHECK(text.find("input hook installed") != std::string::npos);
+    CHECK(text.find("timescale requested 100.000 -> 4.000") != std::string::npos);
+    CHECK(text.find("reset requested") != std::string::npos);
+    VirtualFree(buf, 0, MEM_RELEASE);
+    VirtualFree(isite, 0, MEM_RELEASE);
+}
+
 }  // namespace
 
 int main() {
@@ -192,6 +275,7 @@ int main() {
     log_open(log);
     test_refuses_on_wrong_hash(log);
     test_serves_frames(log);
+    test_controls_wiring(log);
     log_close();
     WSACleanup();
     return test_summary("plugin_e2e_test");
