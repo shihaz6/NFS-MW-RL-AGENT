@@ -1,6 +1,6 @@
-# nfsrl plugin (Task 4: loader, state export, logging)
+# nfsrl plugin (Tasks 4-5: loader, state export, logging, controls)
 
-`plugin/` builds `nfsrl.asi`, a 32-bit DLL that Ultimate ASI Loader (`game\dinput8.dll`, already installed) loads from `game\scripts\`. It exports the game state once per frame over TCP `127.0.0.1:5555` as the newline-delimited JSON of `python/nfsrl/protocol.py`. It reads game memory only. The single write is the hook described below. Controls, reset and time scale come in Task 5. Commands that arrive now are received, logged once and ignored.
+`plugin/` builds `nfsrl.asi`, a 32-bit DLL that Ultimate ASI Loader (`game\dinput8.dll`, already installed) loads from `game\scripts\`. It exports the game state once per frame over TCP `127.0.0.1:5555` as the newline-delimited JSON of `python/nfsrl/protocol.py`. Writes to game memory are limited to the two hook sites (see Load sequence), the player's three input fields, and the `Tweak_FullSpeedMode` byte (see Controls).
 
 ## Build, test, install
 
@@ -64,6 +64,18 @@ Two more rules:
 - Staging 1 takes precedence over `finished`, so every restart reads as countdown.
 - `hasBeenWon` is never used: a restart does not reset it (run 3). A win is `finished` plus position 1.
 
+## Controls (Task 5: `controls.*`, `input_hook.*`)
+
+Commands from the client (`parse_command`) are handled on the game thread inside the frame callback.
+
+- **Actions.** `{"type":"action","steer","throttle","brake"}`. The values are clamped (steer -1..1, throttle and brake 0..1). A non-finite value counts as neutral. Injection uses a second hook, `input_hook.cpp`. It rewrites the imm32 of `push 0x6E8AC0` (DoFetchInput) at 0x6F0F0F in `SimSystem::OnTask`, after checking the bytes first. The stub runs the game's own input fetch, then writes steer (`INP+0x0C`), gas (`+0x1C`) and brake (`+0x20`) of the player's input object once per sim tick. Writes happen only when the flow is in game and the input object's vtable is `InputPlayer` (0x8AC670) or `InputPlayerDrag` (0x8AC708). The action is held for 0.5 s (`ACTION_TIMEOUT_S`). After that the three fields are written neutral once and the game's own input is left alone again. Handbrake and NOS are never touched.
+- **Reset.** `{"type":"reset"}` posts the game's own restart, the same sequence as the pause menu's "Restart Race" (0x550400..0x550449): `Event::operator new(8)` (cdecl, 0x627400), `ERestartRace::ERestartRace` (0x6307F0), a second `Event::operator new(8)`, `EUnPause::EUnPause` (0x625870). Both constructors are thiscall. Before calling, `LiveGameActions` checks that all three functions still start with the bytes seen in the v1.3 disassembly. The state machine is Idle, Pending, InFlight. It waits while `race_state` is `loading`, posts once, and finishes when `race_state` reads `countdown`. If the restart is not seen within 5 s it posts again, up to 3 attempts, then logs `reset FAILED` and goes idle. A client disconnect drops a pending reset. `ERestartRace` only acts while `GRaceStatus.activelyRacing` is 1 (it stays 1 after the finish).
+- **Time scale.** `{"type":"timescale","value":x}` is clamped to [1.0, `MAX_TIMESCALE` = 4.0] (`controls.cpp`). Above 1.0, while a client is connected and the flow is in game, `Tweak_FullSpeedMode` (u8 0x925854) is set to 1. The game then runs exactly 4 fixed ticks per main-loop pass with no rendering and no real-time throttle, and the physics dt is unchanged. The frame callback sleeps to hold the scale: one pass takes `4 * tick_period / scale` real seconds. The tick period is read from `[0x9203B0]+0x20`, with 1/60 s as the fallback. The schedule resyncs after a stall of more than 0.25 s instead of catching up. The flag goes back to 0 when the client disconnects, when the scale returns to 1.0, outside the game, and on unload. `Tweak_GameSpeed` is not used.
+
+If the input hook cannot be installed (the bytes at 0x6F0F0F do not match), the plugin logs `input hook NOT installed` and keeps exporting state. Actions then have no effect.
+
+Log lines to look for: `input hook installed`, `first action command: controls active`, `reset requested`, `reset: pending / in flight / idle`, `timescale requested X -> Y`, `full speed mode ON/off`, `reset FAILED`.
+
 ## Live checks (PENDING-USER)
 
 These checks need the running game; the step list is in the Task 4 report. In short:
@@ -72,3 +84,12 @@ These checks need the running game; the step list is in the Task 4 report. In sh
 - killing the client mid-race keeps the frame rate;
 - `nfsrl_wronghash.asi` refuses;
 - check L4 (one frame callback per rendered frame).
+
+Task 5 live checks (hooks.md L5 to L7, none run yet):
+- C1: one input-hook call per sim tick (L5), and constant throttle from a client moves the car.
+- C2: steer -1 and +1 turn the car, and the sign matches the `steer` note in the state mapping.
+- C3: release after 0.5 s. Stop sending actions and the car coasts, and the keyboard works again.
+- C4: reset mid-race. `race_state` goes `countdown` then `running`, the car is back at the grid, 20 resets in a row without a crash, and `reset FAILED` never appears.
+- C5: reset from `finished`.
+- C6: send timescale 100. The log shows `-> 4.000` and the screen freezes (no rendering). `simTick/s` rises, and the race stays correct. Disconnect the client and rendering returns.
+- C7: whether the widescreen ASI (if installed) overwrites 0x66667D or 0x6F0F0F.
