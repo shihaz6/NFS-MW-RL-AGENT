@@ -35,6 +35,7 @@ void attach(HINSTANCE inst) {
     cfg.version.exe_path = exe;
     cfg.version.image_base = (uintptr_t)GetModuleHandleW(nullptr);
     cfg.mem = &mem;
+    cfg.version.allow_chained_callsite = true;  // coexist with the widescreen ASI, which hooks the same call
     cfg.input_site = 0x6F0F0F;    // push DoFetchInput in SimSystem::OnTask (docs/recon/hooks.md)
     cfg.input_target = 0x6E8AC0;  // DoFetchInput
 #ifdef NFSRL_FORCE_WRONG_HASH
