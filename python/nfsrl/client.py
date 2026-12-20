@@ -1,6 +1,7 @@
 """TCP client for the game plugin (newline-delimited JSON, plugin is the server)."""
 from __future__ import annotations
 
+import dataclasses
 import socket
 
 from .protocol import (
@@ -52,6 +53,58 @@ class GameClient:
             return parse_state(line.decode("utf-8"))
         except ValueError as e:  # includes UnicodeDecodeError
             raise ConnectionLost(f"unparseable state line: {e}") from e
+
+    def _consume_lines(self, newest, collided):
+        """Parses every complete buffered line; returns (newest state, OR of `collided`)."""
+        while b"\n" in self._buf:
+            line, _, self._buf = self._buf.partition(b"\n")
+            try:
+                st = parse_state(line.decode("utf-8"))
+            except ValueError as e:
+                raise ConnectionLost(f"unparseable state line: {e}") from e
+            collided = collided or st.collided
+            newest = st
+        return newest, collided
+
+    def recv_latest(self, min_frame: int = 0) -> GameState:
+        """Newest available state with frame >= min_frame (blocks until one arrives).
+
+        Everything older that is already queued is discarded, so the agent never
+        acts on a stale frame. `collided` is OR-ed over every discarded line, so a
+        collision seen only in a skipped frame is still reported once.
+        """
+        sock = self._require()
+        newest, collided = self._consume_lines(None, False)
+        while newest is None or newest.frame < min_frame:
+            try:
+                chunk = sock.recv(65536)
+            except OSError as e:
+                raise ConnectionLost(f"recv failed or timed out: {e!r}") from e
+            if not chunk:
+                raise ConnectionLost("connection closed by game (EOF)")
+            self._buf += chunk
+            newest, collided = self._consume_lines(newest, collided)
+        try:  # take whatever else is already queued, without waiting
+            sock.setblocking(False)
+            while True:
+                try:
+                    chunk = sock.recv(65536)
+                except (BlockingIOError, InterruptedError):
+                    break
+                if not chunk:
+                    break
+                self._buf += chunk
+        except OSError as e:
+            raise ConnectionLost(f"recv failed: {e!r}") from e
+        finally:
+            try:
+                sock.settimeout(self._timeout)
+            except OSError:
+                pass
+        newest, collided = self._consume_lines(newest, collided)
+        if collided and not newest.collided:
+            newest = dataclasses.replace(newest, collided=True)
+        return newest
 
     def drain(self) -> None:
         """Discard buffered and already-received frames (non-blocking).
