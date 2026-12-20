@@ -21,6 +21,15 @@ Expected: the car follows the road for part of a lap or more. Read the printed `
 
 It collects scripted demonstrations, behaviour-clones the policy, then runs the PPO curriculum (solo lap, one rival, full field, harder). Each stage tells you which race to set up in the menus. Checkpoints go to `runs\run1`. Add `--bc-steps 0` to train from scratch.
 
+### Several tracks, and continuing later
+Record one laps file per track (`--out laps_a.npz`, `--out laps_b.npz`), then:
+
+    py tools\train.py --laps laps_a.npz laps_b.npz laps_c.npz --out runs\run1
+
+The run rotates through the tracks (50k steps each by default, `--steps-per-visit`), and before each switch it asks you to set up that track in the game. A stage is passed only when every track reaches the win-rate threshold, which pushes the policy to learn the road-relative skills that carry over to new tracks.
+
+What the agent learned is kept. Stop with Ctrl+C at any time, then continue in a later session with the same command plus `--resume`. That loads `runs\run1\final.zip` (weights, optimiser state and step count) and starts at the first stage not yet passed (`runs\run1\progress.json`). Checkpoints every 50k steps are in the same folder.
+
 ## 4. Evaluate / demo
     py tools\evaluate.py --laps laps.npz --model runs\run1\final.zip --episodes 20
     py tools\evaluate.py --laps laps.npz --model runs\run1\final.zip --episodes 1   # a demo, normal speed
