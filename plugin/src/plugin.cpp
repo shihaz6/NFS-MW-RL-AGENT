@@ -151,7 +151,10 @@ bool plugin_start(const PluginConfig& cfg) {
     g_last_reset_failures = 0;
 
     std::string err;
-    if (!install_frame_hook(*g_mem, cfg.version.callsite, cfg.version.callsite_target, &on_frame, err)) {
+    // When another mod already redirected the call, we chain in front of it: our stub ends by jumping
+    // to its stub, which goes on to call MainLoop as before.
+    uint32_t frame_target = r.callsite_chained ? r.chained_target : cfg.version.callsite_target;
+    if (!install_frame_hook(*g_mem, cfg.version.callsite, frame_target, &on_frame, err)) {
         log_line("REFUSED to patch: hook not installed: %s", err.c_str());
         delete g_server;
         g_server = nullptr;
@@ -159,8 +162,8 @@ bool plugin_start(const PluginConfig& cfg) {
         g_controls = nullptr;
         return false;
     }
-    log_line("hook installed: call at 0x%08X -> frame stub -> 0x%08X", cfg.version.callsite,
-             cfg.version.callsite_target);
+    log_line("hook installed: call at 0x%08X -> frame stub -> 0x%08X%s", cfg.version.callsite, frame_target,
+             r.callsite_chained ? " (chained in front of another mod)" : "");
     if (cfg.input_site) {
         std::string ierr;
         g_input_hooked = install_input_hook(*g_mem, cfg.input_site, cfg.input_target, &on_input, ierr);
