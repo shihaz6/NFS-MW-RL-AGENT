@@ -25,7 +25,7 @@ class NfsEnv(gym.Env):
 
     def __init__(self, client, track: Track, reward_cfg: RewardConfig | None = None,
                  max_steps: int = 20000, reset_timeout: float = RESET_TIMEOUT_S,
-                 clock=time.monotonic):
+                 clock=time.monotonic, frame_skip: int = 1):
         super().__init__()
         self.client = client
         self.track = track
@@ -33,6 +33,9 @@ class NfsEnv(gym.Env):
         self.max_steps = max_steps
         self.reset_timeout = reset_timeout
         self._clock = clock
+        if frame_skip < 1:
+            raise ValueError("frame_skip must be >= 1")
+        self.frame_skip = frame_skip  # game frames the action is held for (plugin frames)
         self.observation_space = spaces.Box(-np.inf, np.inf, (OBS_DIM,), dtype=np.float32)
         self.action_space = spaces.Box(
             low=np.array([-1, 0, 0], dtype=np.float32),
@@ -45,6 +48,15 @@ class NfsEnv(gym.Env):
     def _recv(self) -> GameState:
         try:
             state = self.client.recv_state()
+        except ConnectionLost as e:
+            raise NfsEnvError(f"connection to game lost: {e}") from e
+        self._last_seen = (state.frame, state.t)
+        return state
+
+    def _recv_after(self, frame: int) -> GameState:
+        """Newest state at least `frame` or later; older queued frames are dropped."""
+        try:
+            state = self.client.recv_latest(frame)
         except ConnectionLost as e:
             raise NfsEnvError(f"connection to game lost: {e}") from e
         self._last_seen = (state.frame, state.t)
@@ -95,7 +107,7 @@ class NfsEnv(gym.Env):
             self.client.send_action(float(a[0]), float(a[1]), float(a[2]))
         except ConnectionLost as e:
             raise NfsEnvError(f"connection to game lost: {e}") from e
-        state = self._recv()
+        state = self._recv_after(self._prev.frame + self.frame_skip)
         obs = self._obs(state)
         try:
             reward = compute_reward(self._prev, state, self.track, self.reward_cfg)
