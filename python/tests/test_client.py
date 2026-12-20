@@ -209,3 +209,63 @@ def test_drain_discards_buffered_and_pending_frames(servers):
     go.set()
     assert c.recv_state().frame == 3  # frame 2 was discarded
     c.close()
+
+
+def _frames(*specs):
+    """specs: (frame, collided) -> encoded lines."""
+    out = b""
+    for frame, collided in specs:
+        s = make_state(frame)
+        s.collided = collided
+        out += encode_state(s).encode()
+    return out
+
+
+def test_recv_latest_drains_to_newest_and_ors_collided(servers):
+    def script(srv, conn):
+        conn.sendall(_frames(*[(i, i == 4) for i in range(1, 11)]))
+        conn.recv(1)
+
+    srv = servers(script)
+    c = GameClient(port=srv.port, timeout=2.0)
+    try:
+        import time
+        time.sleep(0.2)  # let all ten lines arrive and queue up
+        s = c.recv_latest()
+        assert s.frame == 10
+        assert s.collided is True  # frame 4's collision survives the skipped lines
+    finally:
+        c.close()
+
+
+def test_recv_latest_waits_for_min_frame(servers):
+    def script(srv, conn):
+        conn.sendall(_frames((3, True)))
+        import time
+        time.sleep(0.2)
+        conn.sendall(_frames((6, False)))
+        conn.recv(1)
+
+    srv = servers(script)
+    c = GameClient(port=srv.port, timeout=2.0)
+    try:
+        s = c.recv_latest(min_frame=5)
+        assert s.frame == 6
+        assert s.collided is True  # taken from the skipped frame 3
+        # collision was delivered once; it does not repeat on the next frame
+    finally:
+        c.close()
+
+
+def test_recv_latest_times_out_as_connection_lost(servers):
+    def script(srv, conn):
+        conn.sendall(_frames((1, False)))
+        conn.recv(1)
+
+    srv = servers(script)
+    c = GameClient(port=srv.port, timeout=0.3)
+    try:
+        with pytest.raises(ConnectionLost):
+            c.recv_latest(min_frame=99)
+    finally:
+        c.close()
