@@ -29,12 +29,24 @@ inline bool rd_ptr(const IMemory& m, uint32_t addr, uint32_t& out) {
     return rd(m, addr, out) && valid_ptr(out);
 }
 
+// Fault-free writes of game memory (player inputs, FullSpeedMode). The
+// plugin writes only the fields listed in controls.h.
+class IMemoryWriter {
+public:
+    virtual ~IMemoryWriter() = default;
+    // Copies n bytes to absolute address addr. Returns false (and never
+    // faults) if any byte is unwritable.
+    virtual bool write(uint32_t addr, const void* src, size_t n) = 0;
+};
+
 // Live implementation for code running inside speed.exe:
-// ReadProcessMemory on the current process, which reports unreadable pages
-// as an error instead of raising an exception (MinGW has no __try/__except).
-class ProcessMemory : public IMemory {
+// ReadProcessMemory / WriteProcessMemory on the current process, which report
+// unreadable pages as an error instead of raising an exception (MinGW has no
+// __try/__except).
+class ProcessMemory : public IMemory, public IMemoryWriter {
 public:
     bool read(uint32_t addr, void* out, size_t n) const override;
+    bool write(uint32_t addr, const void* src, size_t n) override;
 };
 
 }  // namespace nfsrl
