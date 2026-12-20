@@ -50,6 +50,13 @@ uint8_t* make_input_site() {
     return buf;
 }
 
+// Stands in for another ASI (the widescreen fix) that hooked main's call before us.
+int g_ws_calls = 0;
+extern "C" __attribute__((noinline, cdecl)) int fake_other_mod_hook(int ticks) {
+    ++g_ws_calls;
+    return fake_mainloop2(ticks);
+}
+
 struct CountingActions : IGameActions {
     int calls = 0;
     bool restart_race() override {
@@ -58,10 +65,10 @@ struct CountingActions : IGameActions {
     }
 };
 
-uint8_t* make_site() {
+uint8_t* make_site(const void* target = nullptr) {
     uint8_t* buf = (uint8_t*)VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     uint8_t code[] = {0x6A, 0x2A, 0xE8, 0, 0, 0, 0, 0x83, 0xC4, 0x04, 0xC3};
-    int32_t rel = (int32_t)((uintptr_t)&fake_mainloop2 - ((uintptr_t)buf + 2 + 5));
+    int32_t rel = (int32_t)((uintptr_t)(target ? target : (const void*)&fake_mainloop2) - ((uintptr_t)buf + 2 + 5));
     std::memcpy(code + 3, &rel, 4);
     std::memcpy(buf, code, sizeof code);
     DWORD old;
@@ -263,6 +270,32 @@ void test_controls_wiring(const std::wstring& log) {
     VirtualFree(isite, 0, MEM_RELEASE);
 }
 
+// The call site was already redirected by another mod: refused by default, chained when allowed.
+void test_chains_in_front_of_another_mod(const std::wstring& log) {
+    ProcessMemory mem;
+    uint8_t* buf = make_site((const void*)&fake_other_mod_hook);
+    uint8_t orig[5];
+    std::memcpy(orig, buf + 2, 5);
+    PluginConfig cfg = make_config(buf, mem);
+    CHECK(!plugin_start(cfg));  // default: foreign bytes at the call site -> refuse
+    CHECK(std::memcmp(buf + 2, orig, 5) == 0);
+
+    cfg.version.allow_chained_callsite = true;
+    CHECK(plugin_start(cfg));
+    CHECK(std::memcmp(buf + 2, orig, 5) != 0);  // our stub is in front now
+    int ml0 = g_ml_calls, ws0 = g_ws_calls;
+    for (int i = 0; i < 20; ++i) CHECK(frame(buf) == 43);
+    CHECK(plugin_status().frames == 20);
+    CHECK(g_ws_calls == ws0 + 20 && g_ml_calls == ml0 + 20);  // still goes through the other mod to MainLoop
+    plugin_stop(false);
+    CHECK(std::memcmp(buf + 2, orig, 5) == 0);  // the other mod's hook is restored untouched
+    ws0 = g_ws_calls;
+    frame(buf);
+    CHECK(g_ws_calls == ws0 + 1);
+    CHECK(slurp(log).find("chained") != std::string::npos);
+    VirtualFree(buf, 0, MEM_RELEASE);
+}
+
 }  // namespace
 
 int main() {
@@ -276,6 +309,7 @@ int main() {
     test_refuses_on_wrong_hash(log);
     test_serves_frames(log);
     test_controls_wiring(log);
+    test_chains_in_front_of_another_mod(log);
     log_close();
     WSACleanup();
     return test_summary("plugin_e2e_test");
