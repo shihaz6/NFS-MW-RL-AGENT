@@ -91,6 +91,42 @@ void test_decision() {
         CHECK(!r.callsite_ok && !r.allow_patch());
         CHECK(r.detail.find("call site") != std::string::npos);
     }
+    {   // another mod hooked the call: refused by default, accepted (chained) when allowed
+        FakeMemory m;
+        VersionCheckInput in = good_input(m, f);
+        uint32_t other = 0x710CCF60;  // e.g. the widescreen ASI's stub
+        uint8_t code[4] = {0x55, 0x8B, 0xEC, 0xC3};
+        m.write(other, code, 4);
+        m.i32(0x66667E, (int32_t)(other - (0x66667D + 5)));
+        CHECK(!check_version(m, in).allow_patch());
+        in.allow_chained_callsite = true;
+        VersionReport r = check_version(m, in);
+        CHECK(r.callsite_ok && r.callsite_chained && r.chained_target == other && r.allow_patch());
+        CHECK(r.detail.find("chained") != std::string::npos);
+        // the chained target must be readable code
+        FakeMemory m2;
+        VersionCheckInput in2 = good_input(m2, f);
+        in2.allow_chained_callsite = true;
+        m2.i32(0x66667E, (int32_t)(other - (0x66667D + 5)));
+        CHECK(!check_version(m2, in2).allow_patch());
+        // an untouched call site is not reported as chained
+        FakeMemory m3;
+        VersionCheckInput in3 = good_input(m3, f);
+        in3.allow_chained_callsite = true;
+        VersionReport r3 = check_version(m3, in3);
+        CHECK(r3.allow_patch() && !r3.callsite_chained);
+        // not a call instruction: refused even when chaining is allowed
+        m.u8(0x66667D, 0x90);
+        CHECK(!check_version(m, in).allow_patch());
+        // the other checks still apply
+        FakeMemory m4;
+        VersionCheckInput in4 = good_input(m4, f);
+        in4.allow_chained_callsite = true;
+        m4.i32(0x66667E, (int32_t)(other - (0x66667D + 5)));
+        m4.write(other, code, 4);
+        m4.u8(0x663D31, 0x90);  // MainLoop signature differs
+        CHECK(!check_version(m4, in4).allow_patch());
+    }
     {   // nothing mapped: refuse, no crash
         FakeMemory m;
         FakeMemory empty;
