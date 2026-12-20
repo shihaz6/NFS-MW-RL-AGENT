@@ -1,0 +1,36 @@
+import math
+
+import numpy as np
+import pytest
+
+from nfsrl.factory import track_from_file
+from nfsrl.record import save_laps
+
+R = 100.0
+
+
+def circle(n, phase=0.0):
+    th = np.linspace(0, 2 * np.pi, n, endpoint=False) + phase
+    return np.stack([R * np.cos(th), R * np.sin(th)], axis=1)
+
+
+def test_track_from_laps_file_aligns_and_drops_partial_laps(tmp_path):
+    p = tmp_path / "laps.npz"
+    laps = [circle(300), circle(280, phase=0.7), circle(300, phase=2.0), circle(300)[:80]]
+    save_laps(str(p), laps)
+    track = track_from_file(str(p))
+    assert abs(track.length - 2 * math.pi * R) < 10.0
+    progress, lateral, _ = track.project(R, 0.0)
+    assert abs(lateral) < 1.0
+
+
+def test_no_usable_laps_is_a_clear_error(tmp_path):
+    p = tmp_path / "laps.npz"
+    save_laps(str(p), [])
+    with pytest.raises(ValueError, match="no usable laps"):
+        track_from_file(str(p))
+
+
+def test_missing_file(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        track_from_file(str(tmp_path / "nope.npz"))
