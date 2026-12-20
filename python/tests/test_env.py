@@ -37,6 +37,7 @@ class FakeClient:
         self.states = list(states)
         self.then = then  # callable returning a state once script is exhausted
         self.actions = []
+        self.min_frames = []
         self.resets = 0
 
     def drain(self):
@@ -51,6 +52,10 @@ class FakeClient:
         if self.then:
             return self.then()
         raise ConnectionLost("eof")
+
+    def recv_latest(self, min_frame=0):
+        self.min_frames.append(min_frame)
+        return self.recv_state()
 
     def send_action(self, steer, throttle, brake):
         self.actions.append((steer, throttle, brake))
@@ -228,3 +233,15 @@ def test_env_reset_times_out_if_only_stale_running_frames(track):
     c.then = stale
     with pytest.raises(NfsEnvError, match="running"):
         env.reset()
+
+
+def test_env_steps_on_newest_frame_with_frame_skip(track):
+    first = st(track, 10.0, frame=100)
+    nxt = [st(track, 11.0 + i, frame=100 + 3 * (i + 1)) for i in range(2)]
+    client = FakeClient([first, *nxt])
+    env = NfsEnv(client, track, frame_skip=3)
+    env.reset()
+    env.step([0.0, 1.0, 0.0])
+    env.step([0.0, 1.0, 0.0])
+    # each step asks for a frame at least frame_skip newer than the last one it saw
+    assert client.min_frames == [103, 106]
