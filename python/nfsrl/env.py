@@ -95,7 +95,7 @@ class NfsEnv(gym.Env):
                     f"race_state 'running' (last: {state.race_state!r})")
         obs = self._obs(state)
         self._prev, self._steps, self._done = state, 0, False
-        return obs, {"race_state": state.race_state}
+        return obs, {"race_state": state.race_state, "t": state.t}
 
     def step(self, action):
         if self._done or self._prev is None:
@@ -118,7 +118,7 @@ class NfsEnv(gym.Env):
         terminated = state.race_state == "finished"
         truncated = (not terminated) and self._steps >= self.max_steps
         self._done = terminated or truncated
-        info = {"race_state": state.race_state, "position": state.position,
+        info = {"race_state": state.race_state, "position": state.position, "t": state.t,
                 "lap": state.lap, "collided": state.collided,
                 "wrong_way": state.wrong_way}
         return obs, reward, terminated, truncated, info
