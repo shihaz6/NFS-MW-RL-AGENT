@@ -2,7 +2,10 @@
 
 All commands run from `D:\nfsmw-rl\python` (`cd D:\nfsmw-rl\python` first) and use the project's Python, `.venv\Scripts\python`, NOT the system `py`, which lacks the dependencies. Laps files such as `laps.npz` are created in that same folder. The game must be running with `nfsrl.asi` loaded (check `game\nfsrl.log` for `hook installed` and `input hook installed`).
 
-## 1. Record laps (you drive)
+## 0. Automatic recording (always on)
+A logon task, `NFSRL-AutoRecord`, runs `tools\auto_record.py` hidden in the background. Start the game, drive, and every lap is filed by track in `python\recordings\track_01.npz`, `track_02.npz`, ... (log: `recordings\auto_record.log`). It steps aside while train/evaluate/run_scripted are connected and resumes afterwards. Check it with `.venv\Scripts\python tools\auto_record.py --status`, and train with e.g. `--laps recordings\track_01.npz`. Install or remove it with `tools\install_autorecord.ps1` (`-Remove`). Tracks with only 1 or 2 laps are usually aborted starts; use files with 3+ laps.
+
+## 1. Record laps by hand (only if the auto recorder is off)
 Start a circuit race and drive clean laps. Nothing is sent to the game, so the keyboard works as usual.
 
     .venv\Scripts\python tools\record_laps.py --out laps.npz --laps 3
