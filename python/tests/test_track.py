@@ -114,3 +114,13 @@ def test_from_laps_rejects_bad_data():
         Track.from_laps([np.zeros((10, 3))])
     with pytest.raises(ValueError):
         Track.from_laps([np.zeros((10, 2))])  # zero length
+
+
+def test_curvature_is_stable_with_driver_wobble():
+    rng = np.random.default_rng(0)
+    th = np.linspace(0, 2 * np.pi, 600, endpoint=False)
+    r = 100.0 + rng.normal(0.0, 0.2, th.shape)       # 0.2 m wobble around a 100 m circle
+    lap = np.stack([r * np.cos(th), r * np.sin(th)], axis=1)
+    t = Track.from_laps([lap])
+    c = np.array([t.curvature_ahead(p)[0] for p in np.linspace(0, 1, 300, endpoint=False)])
+    assert np.all(np.abs(c - 0.01) < 0.006)          # no spikes or sign flips from the wobble
