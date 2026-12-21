@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from nfsrl.env import NfsEnvError  # noqa: E402
 from nfsrl.evaluate import evaluate  # noqa: E402
 from nfsrl.factory import make_env  # noqa: E402
+from nfsrl.focus import keep_game_focused  # noqa: E402
 
 
 def main() -> int:
@@ -40,4 +41,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with keep_game_focused():  # the game idles (no frames) unless its window has focus
+        sys.exit(main())
