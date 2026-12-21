@@ -7,3 +7,4 @@ runs/
 *.zip
 .superpowers/
 *.egg-info/
+python/recordings/
