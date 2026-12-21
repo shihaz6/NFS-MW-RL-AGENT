@@ -4,13 +4,13 @@ from __future__ import annotations
 from .actions import ScaledActions
 from .client import GameClient
 from .env import NfsEnv
-from .record import align_laps, filter_laps, load_laps
+from .record import align_laps, drop_unclosed, filter_laps, load_laps
 from .reward import RewardConfig
 from .track import Track
 
 
 def track_from_file(path: str) -> Track:
-    laps = filter_laps(load_laps(path))
+    laps = drop_unclosed(filter_laps(load_laps(path)))
     if not laps:
         raise ValueError(f"no usable laps in {path}; record laps with tools/record_laps.py")
     return Track.from_laps(align_laps(laps))
