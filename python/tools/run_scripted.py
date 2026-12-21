@@ -27,6 +27,8 @@ def main() -> int:
     ap.add_argument("--timescale", type=float, default=1.0)
     ap.add_argument("--port", type=int, default=5555)
     ap.add_argument("--max-steps", type=int, default=20000)
+    ap.add_argument("--no-restart", action="store_true",
+                    help="drive the race that is already running; send no restart command")
     args = ap.parse_args()
     try:
         env = make_env(args.laps, port=args.port, scaled=False, timescale=args.timescale,
@@ -35,7 +37,7 @@ def main() -> int:
         print(f"cannot start: {e}")
         return 1
     try:
-        result = evaluate(pure_pursuit, env, args.episodes)
+        result = evaluate(pure_pursuit, env, args.episodes, restart=not args.no_restart)
     except NfsEnvError as e:
         print(f"environment error: {e}")
         return 1
