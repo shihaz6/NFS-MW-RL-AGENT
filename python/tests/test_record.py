@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from nfsrl.protocol import Car, GameState
-from nfsrl.record import LapSegmenter, align_laps, filter_laps, load_laps, save_laps
+from nfsrl.record import LapSegmenter, align_laps, drop_unclosed, filter_laps, load_laps, save_laps
 
 R = 100.0
 
@@ -105,3 +105,18 @@ def test_save_and_load_roundtrip(tmp_path):
 def test_load_missing_file_is_a_clear_error(tmp_path):
     with pytest.raises(FileNotFoundError):
         load_laps(str(tmp_path / "nope.npz"))
+
+
+def test_drop_unclosed_removes_grid_start_lap():
+    th = np.linspace(0, 2 * np.pi, 300, endpoint=False)
+    closed = np.stack([R * np.cos(th), R * np.sin(th)], axis=1)
+    grid = closed[:-22]  # ends well short of where it began
+    kept = drop_unclosed([grid, closed])
+    assert len(kept) == 1 and kept[0] is closed
+
+
+def test_drop_unclosed_keeps_all_when_none_close():
+    th = np.linspace(0, 2 * np.pi, 300, endpoint=False)
+    a = np.stack([R * np.cos(th), R * np.sin(th)], axis=1)[:-30]
+    assert len(drop_unclosed([a, a.copy()])) == 2
+    assert drop_unclosed([]) == []
