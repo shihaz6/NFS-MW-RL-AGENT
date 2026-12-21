@@ -254,3 +254,13 @@ def test_env_info_carries_sim_time(track):
     assert info["t"] == 5.0
     _, _, _, _, info = env.step([0.0, 1.0, 0.0])
     assert info["t"] == 5.5
+
+
+def test_env_reset_without_restart_sends_no_reset_and_takes_running_frame(track):
+    c = FakeClient([st(track, 7, race_state="running")])
+    env = NfsEnv(c, track)
+    env._last_seen = (100, 5.0)          # a later frame number than the first running frame
+    obs, info = env.reset(options={"restart": False})
+    assert c.resets == 0
+    assert info["race_state"] == "running"
+    assert obs.shape == (20,)
