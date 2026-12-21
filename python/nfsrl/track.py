@@ -11,7 +11,20 @@ import math
 import numpy as np
 
 _MIN_HALF_WIDTH = 1.0  # metres; floor so near-identical laps don't give zero width
-_CURV_H = 5.0  # metres; half-baseline for the three-point curvature estimate
+_CURV_H = 10.0  # metres; half-baseline for the three-point curvature estimate
+_SMOOTH_HALF = 14  # centreline samples (about 1 m each) averaged on each side to remove driver wobble
+
+
+def _smooth_closed(pts: np.ndarray, half: int) -> np.ndarray:
+    """Circular Savitzky-Golay (local quadratic) smoothing: removes driver wobble so the
+    curvature is not noisy, without pulling corners inward the way a plain average does."""
+    if half <= 0 or len(pts) < 4 * half + 1:
+        return pts
+    x = np.arange(-half, half + 1, dtype=float)
+    kern = np.linalg.pinv(np.vander(x, 3, increasing=True))[0]
+    ext = np.vstack([pts[-half:], pts, pts[:half]])
+    return np.stack([np.convolve(ext[:, 0], kern, mode="valid"),
+                     np.convolve(ext[:, 1], kern, mode="valid")], axis=1)
 
 
 def _finite(v, name: str) -> float:
@@ -67,7 +80,8 @@ class Track:
         mean_len = float(np.mean([_closed_arclen(a)[1] for a in arrs]))
         m = max(int(mean_len), 50)  # ~1 m spacing
         fracs = np.arange(m) / m
-        center = np.mean([_resample_closed(a, fracs) for a in arrs], axis=0)
+        center = _smooth_closed(np.mean([_resample_closed(a, fracs) for a in arrs], axis=0),
+                                _SMOOTH_HALF)
         if _closed_arclen(center)[1] <= 0.0:
             raise ValueError("degenerate centerline")
         track = cls(center, np.full(m, _MIN_HALF_WIDTH))
