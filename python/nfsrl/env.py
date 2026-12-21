@@ -71,9 +71,13 @@ class NfsEnv(gym.Env):
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         self._done = True
+        # options={"restart": False} drives the race that is already running: no restart
+        # command is sent (the game's restart path has crashed), the first running frame is used.
+        restart = True if not options else bool(options.get("restart", True))
         try:
             self.client.drain()  # drop pre-reset frames so none is taken as the start state
-            self.client.reset()
+            if restart:
+                self.client.reset()
         except ConnectionLost as e:
             raise NfsEnvError(f"connection to game lost: {e}") from e
         # Frames already in flight when the reset was sent may still be 'running'.
@@ -81,7 +85,7 @@ class NfsEnv(gym.Env):
         # frame (loading/countdown) was seen after the reset, or frame/t went
         # backwards vs. the last pre-reset frame. No history (first reset): accept.
         ref = self._last_seen
-        restarted = ref is None
+        restarted = ref is None or not restart
         deadline = self._clock() + self.reset_timeout
         while True:
             state = self._recv()
