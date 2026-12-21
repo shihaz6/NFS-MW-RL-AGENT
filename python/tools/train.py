@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from nfsrl.bc import behaviour_clone, collect_demos  # noqa: E402
 from nfsrl.env import NfsEnvError  # noqa: E402
 from nfsrl.factory import make_env  # noqa: E402
+from nfsrl.focus import keep_game_focused  # noqa: E402
 from nfsrl.scripted import pure_pursuit  # noqa: E402
 from nfsrl.train import (CURRICULUM, build_model, load_model, next_stage_index,  # noqa: E402
                          run_curriculum)
@@ -128,4 +129,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with keep_game_focused():  # the game idles (no frames) unless its window has focus
+        sys.exit(main())
