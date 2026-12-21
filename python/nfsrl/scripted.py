@@ -17,7 +17,7 @@ import numpy as np
 MAX_STEER_RAD = 0.6    # steering angle at full lock (tune live)
 LATERAL_GAIN = 1.5     # Stanley cross-track gain
 CURV_FF = 4.5          # curvature feed-forward: wheelbase / MAX_STEER_RAD
-A_LAT = 10.0           # m/s^2 lateral acceleration budget for the speed limit
+A_LAT = 15.0           # m/s^2 lateral acceleration budget for the speed limit (10 was too timid live)
 V_MAX = 70.0           # m/s
 LOOKAHEAD_WEIGHTS = (1.0, 0.8, 0.6)  # near curvature matters more than far
 
