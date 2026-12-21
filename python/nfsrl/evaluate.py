@@ -14,7 +14,7 @@ class EvalResult:
     episodes: int = 0
 
 
-def evaluate(policy, env, episodes: int) -> EvalResult:
+def evaluate(policy, env, episodes: int, restart: bool = True) -> EvalResult:
     """`policy(obs) -> action`; `env` is a NfsEnv (or anything with its reset/step API)."""
     if episodes < 1:
         raise ValueError("episodes must be >= 1")
@@ -22,7 +22,7 @@ def evaluate(policy, env, episodes: int) -> EvalResult:
     times: list[float] = []
     positions: list[float] = []
     for _ in range(episodes):
-        obs, info = env.reset()
+        obs, info = env.reset() if restart else env.reset(options={"restart": False})
         t0 = info.get("t", 0.0)
         last = info
         done = False
