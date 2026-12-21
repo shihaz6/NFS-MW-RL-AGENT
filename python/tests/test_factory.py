@@ -34,3 +34,15 @@ def test_no_usable_laps_is_a_clear_error(tmp_path):
 def test_missing_file(tmp_path):
     with pytest.raises(FileNotFoundError):
         track_from_file(str(tmp_path / "nope.npz"))
+
+
+def test_grid_start_lap_does_not_skew_the_track(tmp_path):
+    p = tmp_path / "laps.npz"
+    good = circle(300)
+    grid = circle(300)[:-8]          # starts on the grid: ends well short of its start
+    wrong = good * 1.0 + np.array([9.0, 0.0])   # the grid lap's last stretch sits off the line
+    wrong = wrong[:-8]
+    save_laps(str(p), [wrong, good])
+    track = track_from_file(str(p))
+    _, lateral, _ = track.project(R, 0.0)
+    assert abs(lateral) < 1.0        # centreline is the closed lap only, not an average with the off-line lap
