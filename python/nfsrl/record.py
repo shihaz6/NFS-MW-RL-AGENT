@@ -76,6 +76,17 @@ def filter_laps(laps: list[np.ndarray], tolerance: float = 0.1) -> list[np.ndarr
     return [l for l, n in zip(laps, lens) if abs(n - med) <= tolerance * med]
 
 
+def drop_unclosed(laps: list[np.ndarray], max_gap: float = 8.0) -> list[np.ndarray]:
+    """Keeps laps whose end meets their start (within `max_gap` m).
+
+    A lap that began on the starting grid ends far from where it began, and its
+    last stretch differs from the laps that start on the line, which skews the
+    averaged centreline. If no lap closes, all are kept (better than nothing).
+    """
+    closed = [l for l in laps if float(np.linalg.norm(l[0] - l[-1])) <= max_gap]
+    return closed if closed else list(laps)
+
+
 def save_laps(path: str, laps: list[np.ndarray]) -> None:
     np.savez(path, **{f"lap{i}": np.asarray(l, dtype=float) for i, l in enumerate(laps)})
 
